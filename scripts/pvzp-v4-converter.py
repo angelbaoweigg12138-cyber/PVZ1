@@ -56,12 +56,52 @@ MAX_ZOMBIE_FOLLOWERS = 4
 MAX_MAGNET_ITEMS = 5
 NUM_MOTION_TRAIL_FRAMES = 12
 
+LEVELING_MAX_SEED_COUNT = 256
+LEVELING_MAX_RECORDS = 65536
+LEVELING_PLANT_RECORD_SIZE = 28
+LEVELING_ZOMBIE_RECORD_SIZE = 53
+LEVELING_PROJECTILE_RECORD_SIZE = 25
+LEVELING_FUSION_RECORD_SIZE = 16
+LEVELING_FUSION_PROJ_RECORD_SIZE = 5
+LEVELING_HERO_SKILLS_SIZE = 32
+LEVELING_HERO_PLANT_RECORD_SIZE = 13
+LEVELING_BOSS_ZOMBIE_RECORD_SIZE = 10
+LEVELING_M6_BOARD_STATE_SIZE = 20
+LEVELING_MUTANT_ZOMBIE_RECORD_SIZE = 28
+LEVELING_FUSION_PARTNER_RECORD_SIZE = 8
+LEVELING_HERO_PROJ_RECORD_SIZE = 4
+LEVELING_M7_ROGUELIKE_SIZE = 28
+LEVELING_PLANT_SPEC_RECORD_SIZE = 8
+LEVELING_BOSS_RAID_STATE_SIZE = 48
+LEVELING_ZEN_DEFENSE_HEADER_SIZE = 24
+LEVELING_ZEN_DEFENSE_POT_RECORD_SIZE = 4
+LEVELING_MAX_ZEN_DEFENSE_POTS = 200
+LEVELING_MAX_PLANT_SPEC_BRANCH = 2
+LEVELING_MAX_PLANT_SPEC_RESPEC_CD = 5000
+LEVELING_MAX_PLANT_FUSION_TYPE = 46
+LEVELING_MAX_PROJECTILE_FUSION_EFFECT = 15
+LEVELING_MAX_TACTICAL_ENERGY = 150
+LEVELING_MAX_DIFFICULTY_TIER = 2
+LEVELING_MAX_MUTANT_ZOMBIE_TYPE = 7
+LEVELING_MAX_ROGUELIKE_RELIC_ID = 12
+LEVELING_MAX_ROGUELIKE_OFFERS = 3
+LEVELING_RELIC_VALID_MASK = 0x00001FFE
+LEVELING_V2_LADDER_COOLDOWN_SIZE = 4
+LEVELING_V2_LADDER_COOLDOWN_MAX_CS = 1500
+LEVELING_V2_PLANT_FUSION_RECORD_SIZE = 5
+LEVELING_V2_PLANT_VOLLEY_RECORD_SIZE = 8
+LEVELING_V2_ZOMBIE_LEVEL_RECORD_SIZE = 5
+LEVELING_V2_ZOMBIE_FROST_BUILDUP_RECORD_SIZE = 8
+LEVELING_V2_ZOMBIE_FROST_IMMUNE_RECORD_SIZE = 8
+LEVELING_V2_ZOMBIE_BUTTER_IMMUNE_RECORD_SIZE = 8
+LEVELING_V2_ZOMBIE_CC_MAX_VALUE = 10000
+
 CHUNK_TYPES = {
     1: "BOARD_BASE", 2: "ZOMBIES", 3: "PLANTS", 4: "PROJECTILES", 5: "COINS",
     6: "MOWERS", 7: "GRIDITEMS", 8: "PARTICLE_EMITTERS", 9: "PARTICLE_PARTICLES",
     10: "PARTICLE_SYSTEMS", 11: "REANIMATIONS", 12: "TRAILS", 13: "ATTACHMENTS",
     14: "CURSOR", 15: "CURSOR_PREVIEW", 16: "ADVICE", 17: "SEEDBANK",
-    18: "SEEDPACKETS", 19: "CHALLENGE", 20: "MUSIC",
+    18: "SEEDPACKETS", 19: "CHALLENGE", 20: "MUSIC", 21: "LEVELING",
 }
 CHUNK_IDS = {name: cid for cid, name in CHUNK_TYPES.items()}
 
@@ -300,6 +340,30 @@ CURSOR_TYPE = {
     9: "CURSOR_TYPE_WATERING_CAN", 10: "CURSOR_TYPE_FERTILIZER", 11: "CURSOR_TYPE_BUG_SPRAY",
     12: "CURSOR_TYPE_PHONOGRAPH", 13: "CURSOR_TYPE_CHOCOLATE", 14: "CURSOR_TYPE_GLOVE",
     15: "CURSOR_TYPE_MONEY_SIGN", 16: "CURSOR_TYPE_WHEEELBARROW", 17: "CURSOR_TYPE_TREE_FOOD",
+    18: "CURSOR_TYPE_LADDER",
+}
+
+PLANT_FUSION_TYPE = {
+    0: "None",
+    # Legacy v1 band (1..35) — frozen for backward compatibility; disabled in v2.0.
+    1: "SunPea", 2: "ArmorPea", 3: "SunShield", 4: "FrostFlame", 5: "TwinFrost",
+    6: "IronChomper", 7: "CherryPea", 8: "FrostSpike", 9: "MagmaMelon", 10: "VampireFume",
+    11: "BlueTorch", 12: "MagnetNut", 13: "FrostThreepeater",
+    14: "UltimateBlueGatling", 15: "UltimateFrostfireTri", 16: "UltimateFrostfireMelon",
+    17: "UltimateSolarCannon", 18: "UltimateSolarMagnetAegis", 19: "UltimateIronDevourer",
+    20: "UltimateBloodGloom", 21: "UltimateGlacialSpike",
+    # 22..29 reserved split-variant gap
+    30: "ApexOmniPea", 31: "ApexAstralMelon", 32: "ApexAbyssalGloom",
+    33: "ApexEternalGlacierSpike", 34: "ApexImmortalAegis", 35: "ApexDevourerSovereign",
+    # 36..39 reserved gap
+    # v2.0 Clean-Room Fusion Lineup (40..46)
+    40: "FUSION_V2_ICE_FUME",
+    41: "FUSION_V2_ICE_GLOOM",
+    42: "FUSION_V2_BUTTER_GLOOM",
+    43: "FUSION_V2_CAB_KERNEL",
+    44: "FUSION_V2_TRIFROST_PULT",
+    45: "FUSION_V2_SUN_PUMPKIN",
+    46: "FUSION_V2_SUPER_PULT",
 }
 
 CHALLENGE_STATE = {
@@ -384,6 +448,9 @@ class BinaryReader:
     def read_u8(self) -> int:
         return self.read_bytes(1)[0]
 
+    def read_u16(self) -> int:
+        return struct.unpack("<H", self.read_bytes(2))[0]
+
     def read_u32(self) -> int:
         return struct.unpack("<I", self.read_bytes(4))[0]
 
@@ -409,6 +476,9 @@ class BinaryWriter:
 
     def write_u8(self, value: int):
         self.data.append(value & 0xFF)
+
+    def write_u16(self, value: int):
+        self.data.extend(struct.pack("<H", value & 0xFFFF))
 
     def write_u32(self, value: int):
         self.data.extend(struct.pack("<I", value & 0xFFFFFFFF))
@@ -636,6 +706,10 @@ POTTED_PLANT_SCHEMA = [
 def parse_schema_field(kind, arg, reader: BinaryReader, path: str):
     if kind == "bool":
         return reader.read_bool()
+    if kind == "u8":
+        return reader.read_u8()
+    if kind == "u16":
+        return reader.read_u16()
     if kind == "i32":
         return reader.read_i32()
     if kind == "u32":
@@ -690,6 +764,18 @@ def write_schema_field(kind, arg, value, writer: BinaryWriter, path: str):
         if isinstance(value, str):
             raise ConvError(f"{path}: expected true/false, got {value!r}")
         writer.write_bool(bool(value))
+    elif kind == "u8":
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ConvError(f"{path}: expected an integer, got {value!r}")
+        if not 0 <= value <= 0xFF:
+            raise ConvError(f"{path}: {value} does not fit in u8")
+        writer.write_u8(value)
+    elif kind == "u16":
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ConvError(f"{path}: expected an integer, got {value!r}")
+        if not 0 <= value <= 0xFFFF:
+            raise ConvError(f"{path}: {value} does not fit in u16")
+        writer.write_u16(value)
     elif kind in ("i32", "u32"):
         if isinstance(value, bool) or not isinstance(value, int):
             raise ConvError(f"{path}: expected an integer, got {value!r}")
@@ -1742,6 +1828,693 @@ def write_board(section: dict, path: str, warnings: list) -> bytes:
     return write_tlv_fields(fields)
 
 
+LEVELING_PLANT_FIELDS = (
+    ("plant_id", "u32"),
+    ("level", "i32"),
+    ("xp", "i32"),
+    ("xp_damage_accum", "i32"),
+    ("xp_bar_timer", "i32"),
+    ("last_damaged_time", "i32"),
+    ("base_max_health", "i32"),
+)
+
+LEVELING_ZOMBIE_FIELDS = (
+    ("zombie_id", "u32"),
+    ("level", "i32"),
+    ("base_level", "i32"),
+    ("bonus_levels", "i32"),
+    ("xp", "i32"),
+    ("eat_xp_accum", "i32"),
+    ("eat_damage_accum", "i32"),
+    ("frenzy_countdown", "i32"),
+    ("enrage_countdown", "i32"),
+    ("overlord_death_triggered", "bool"),
+    ("base_body_max_health", "i32"),
+    ("base_helm_max_health", "i32"),
+    ("base_shield_max_health", "i32"),
+    ("base_flying_max_health", "i32"),
+)
+
+LEVELING_PROJECTILE_FIELDS = (
+    ("proj_id", "u32"),
+    ("source_plant_id", "u32"),
+    ("source_plant_level", "i32"),
+    ("source_mastery_stars", "i32"),
+    ("is_crit", "bool"),
+    ("pierce_remaining", "i32"),
+    ("last_hit_zombie_id", "u32"),
+)
+
+LEVELING_FUSION_FIELDS = (
+    ("plant_id", "u32"),
+    ("fusion_type", "i32"),
+    ("fusion_counter", "i32"),
+    ("fusion_damage_accum", "i32"),
+)
+
+LEVELING_FUSION_PROJ_FIELDS = (
+    ("proj_id", "u32"),
+    ("fusion_effect", "u8"),
+)
+
+LEVELING_HERO_SKILLS_FIELDS = (
+    ("tactical_energy", "i32"),
+    ("skill_cooldown_0", "i32"),
+    ("skill_cooldown_1", "i32"),
+    ("skill_cooldown_2", "i32"),
+    ("skill_cooldown_3", "i32"),
+    ("overdrive_timer", "i32"),
+    ("energy_trickle_timer", "i32"),
+    ("last_boss_hero_wave", "i32"),
+)
+
+LEVELING_HERO_PLANT_FIELDS = (
+    ("plant_id", "u32"),
+    ("is_hero", "bool"),
+    ("hero_ult_timer", "i32"),
+    ("hero_aura_timer", "i32"),
+)
+
+LEVELING_BOSS_ZOMBIE_FIELDS = (
+    ("zombie_id", "u32"),
+    ("is_boss_hero", "bool"),
+    ("boss_warcry_timer", "i32"),
+    ("boss_bounty_triggered", "bool"),
+)
+
+LEVELING_M6_BOARD_STATE_FIELDS = (
+    ("difficulty_tier", "u32"),
+    ("last_skill_cast_id", "i32"),
+    ("skill_combo_timer", "i32"),
+    ("command_order_cooldown", "i32"),
+    ("overcharge_decay_timer", "i32"),
+)
+
+LEVELING_MUTANT_ZOMBIE_FIELDS = (
+    ("zombie_id", "u32"),
+    ("mutant_type", "u32"),
+    ("frostplate_health", "i32"),
+    ("frostplate_max_health", "i32"),
+    ("ability_timer", "i32"),
+    ("stagger_timer", "i32"),
+    ("phase", "i32"),
+)
+
+LEVELING_FUSION_PARTNER_FIELDS = (
+    ("plant_id", "u32"),
+    ("partner_seed", "i32"),
+)
+
+LEVELING_HERO_PROJ_FIELDS = (
+    ("proj_id", "u32"),
+)
+
+LEVELING_M7_ROGUELIKE_FIELDS = (
+    ("acquired_relic_mask", "u32"),
+    ("pending_offer_count", "u32"),
+    ("pending_offer_id_0", "u32"),
+    ("pending_offer_id_1", "u32"),
+    ("pending_offer_id_2", "u32"),
+    ("last_draft_flag_wave", "i32"),
+    ("solar_dynamo_sun_accum", "i32"),
+)
+
+LEVELING_PLANT_SPEC_FIELDS = (
+    ("plant_id", "u32"),
+    ("spec_branch", "u8"),
+    ("reserved", "u8"),
+    ("respec_cd", "u16"),
+)
+
+LEVELING_BOSS_RAID_STATE_FIELDS = (
+    # M8/M9 Tag 18 (48B LE, <IBBBBiiiiiiiiii). Wire keys & order are frozen.
+    ("raid_active", "u32"),       # 0 = inactive, 1 = active
+    ("raid_phase", "u8"),         # 0..4 (P1..P4)
+    ("raid_flags", "u8"),         # bit0=enrage_init, bits1..2=enrage_stacks(0..3), bit3=slam_mid_beep
+    ("reserved_0", "u8"),         # M9: slam telegraph countdown timer (cs, 0..150; mid-beep <=75)
+    ("reserved_1", "u8"),         # M9: lo nibble=P1 dominant bucket (0..3), hi nibble=active summon count (0..15)
+    ("exposed_timer", "i32"),     # EXPOSED vulnerability window (cs)
+    ("enrage_timer", "i32"),      # P4 enrage pulse countdown (cs)
+    ("slam_cooldown", "i32"),     # P3/P4 lane slam cooldown (cs)
+    ("summon_cooldown", "i32"),   # P2/P3 escort summon cooldown (cs)
+    ("phase_break_count", "i32"), # EXPOSED breaks triggered this raid
+    ("boss_max_hp_cap", "i32"),   # Raid boss max HP snapshot
+    ("reserved_2", "i32"),        # M9: slam target row (-1=none, 0..5=row index)
+    ("reserved_3", "i32"),        # M9: P1 adaptive Kinetic damage accumulator (decays /2 per 300 cs)
+    ("reserved_4", "i32"),        # M9: P1 adaptive Cryo/Frostfire damage accumulator (decays /2 per 300 cs)
+    ("reserved_5", "i32"),        # M9: P1 adaptive Pierce/Blast damage accumulator (decays /2 per 300 cs)
+)
+
+# M9 bit/nibble constants for Tag 18 (src/Lawn/Zombie.cpp).
+RAID_FLAG_ENRAGE_INIT = 0x01
+RAID_FLAG_ENRAGE_STACK_MASK = 0x06
+RAID_FLAG_SLAM_MID_BEEP = 0x08
+RAID_MAX_ENRAGE_STACKS = 3
+RAID_BUCKET_NONE = 0
+RAID_BUCKET_KINETIC = 1
+RAID_BUCKET_CRYO = 2
+RAID_BUCKET_PIERCE_BLAST = 3
+RAID_BUCKET_NAMES = {
+    RAID_BUCKET_NONE: "None",
+    RAID_BUCKET_KINETIC: "Kinetic",
+    RAID_BUCKET_CRYO: "Cryo",
+    RAID_BUCKET_PIERCE_BLAST: "PierceBlast",
+}
+
+LEVELING_ZEN_DEFENSE_HEADER_FIELDS = (
+    # M8/M9 Tag 19 (24B header LE <BBBBBBBBIIII + u32 pot_count + K*u32 pot_ids; used in game{id}_gdef.v4).
+    # Wire keys & order are frozen.
+    ("garden_defense_active", "u8"),   # 0 = inactive, 1 = active
+    ("garden_defense_wave", "u8"),     # 0..3
+    ("garden_defense_diff", "u8"),     # 0=Standard, 1=Hard, 2=Inferno
+    ("harmony_tier", "u8"),            # 0..3
+    ("starting_en_bonus", "u8"),
+    ("blessing_avail", "u8"),
+    ("starting_sun_bonus", "u8"),
+    ("resonance_hp_pct", "u8"),
+    ("trophy_earned_run_mask", "u32"),
+    # M9 reserved_0 bitfield (Board.cpp, ZenGarden.cpp):
+    #   bits 0..5   (0x0000003F): first-Apex forge lineage mask (bit i -> PlantFusionType 30+i, ApexOmniPea..ApexDevourerSovereign)
+    #   bits 8..15  (0x0000FF00): lawn mowers used in Garden Defense (clamped 0..5; 0 => flawless bonus)
+    #   bits 16..17 (0x00030000): post-wave Relic Draft completion bits (bit 16=wave 1, bit 17=wave 2)
+    #   bits 6..7, 18..31: unused / preserved verbatim
+    ("reserved_0", "u32"),
+    ("reserved_1", "u32"),             # unused / preserved verbatim
+    ("reserved_2", "u32"),             # unused / preserved verbatim
+)
+
+# M9 bitfield constants for Tag 19 (src/Lawn/Board.cpp, src/Lawn/ZenGarden.cpp).
+ZEN_DEFENSE_FIRST_APEX_MASK = 0x3F
+ZEN_DEFENSE_APEX_FUSION_BASE = 30
+ZEN_DEFENSE_APEX_COUNT = 6
+ZEN_DEFENSE_MOWERS_USED_SHIFT = 8
+ZEN_DEFENSE_MOWERS_USED_MASK = 0xFF
+ZEN_DEFENSE_DRAFT_DONE_SHIFT = 16
+ZEN_DEFENSE_DRAFT_DONE_MASK = 0x03
+
+
+def decode_boss_raid_reserved(boss_raid: dict) -> dict:
+    """Decode M9 bit/nibble/reserved-byte semantics for Tag 18 (M8BossRaidState).
+
+    Read-only view matching src/Lawn/Zombie.cpp; does not alter wire layout:
+      - raid_flags: bit0=enrage_init, bits1..2=enrage_stacks(0..3), bit3=slam_mid_beep
+      - reserved_0: slam telegraph countdown timer (cs, 0..150; mid-beep <=75)
+      - reserved_1: lo nibble=P1 dominant bucket (0..3), hi nibble=active summon count (0..15)
+      - reserved_2: slam target row (-1=none, 0..5)
+      - reserved_3..5: P1 adaptive Kinetic, Cryo/Frostfire, and Pierce/Blast damage accumulators
+    """
+    flags = int(boss_raid.get("raid_flags", 0)) & 0xFF
+    reserved_0 = int(boss_raid.get("reserved_0", 0)) & 0xFF
+    reserved_1 = int(boss_raid.get("reserved_1", 0)) & 0xFF
+    dominant_bucket = reserved_1 & 0x0F
+    return {
+        "enrage_init": bool(flags & RAID_FLAG_ENRAGE_INIT),
+        "enrage_stacks": (flags & RAID_FLAG_ENRAGE_STACK_MASK) >> 1,
+        "slam_mid_beep": bool(flags & RAID_FLAG_SLAM_MID_BEEP),
+        "slam_telegraph_cs": reserved_0,
+        "dominant_bucket": dominant_bucket,
+        "dominant_bucket_name": RAID_BUCKET_NAMES.get(dominant_bucket, f"Unknown({dominant_bucket})"),
+        "active_summon_count": (reserved_1 >> 4) & 0x0F,
+        "slam_target_row": int(boss_raid.get("reserved_2", -1)),
+        "kinetic_damage": int(boss_raid.get("reserved_3", 0)),
+        "cryo_damage": int(boss_raid.get("reserved_4", 0)),
+        "pierce_blast_damage": int(boss_raid.get("reserved_5", 0)),
+    }
+
+
+def decode_zen_defense_reserved(zen_def: dict) -> dict:
+    """Decode M9 reserved_0 bitfield semantics for Tag 19 (M8ZenDefenseState).
+
+    Read-only view matching src/Lawn/Board.cpp & src/Lawn/ZenGarden.cpp; does not alter wire layout:
+      - bits 0..5:   first-Apex lineage mask (bit i -> PlantFusionType 30+i)
+      - bits 8..15:  mowers used in Garden Defense (0..5; 0 grants flawless bonus)
+      - bits 16..17: post-wave Relic Draft completion bits (wave 1 -> bit 16, wave 2 -> bit 17)
+    """
+    reserved_0 = int(zen_def.get("reserved_0", 0)) & 0xFFFFFFFF
+    first_apex_mask = reserved_0 & ZEN_DEFENSE_FIRST_APEX_MASK
+    draft_done_mask = (reserved_0 >> ZEN_DEFENSE_DRAFT_DONE_SHIFT) & ZEN_DEFENSE_DRAFT_DONE_MASK
+    return {
+        "first_apex_mask": first_apex_mask,
+        "first_apex_fusion_ids": [
+            ZEN_DEFENSE_APEX_FUSION_BASE + i
+            for i in range(ZEN_DEFENSE_APEX_COUNT)
+            if first_apex_mask & (1 << i)
+        ],
+        "mowers_used": (reserved_0 >> ZEN_DEFENSE_MOWERS_USED_SHIFT) & ZEN_DEFENSE_MOWERS_USED_MASK,
+        "post_wave_draft_done_mask": draft_done_mask,
+        "post_wave_draft_done_waves": [
+            w for w in (1, 2) if draft_done_mask & (1 << (w - 1))
+        ],
+    }
+
+
+LEVELING_V2_PLANT_FUSION_FIELDS = (
+    ("plant_id", "u32"),
+    ("fusion_type", "u8"),
+)
+
+LEVELING_V2_PLANT_VOLLEY_FIELDS = (
+    ("plant_id", "u32"),
+    ("volley_counter", "i32"),
+)
+
+LEVELING_V2_ZOMBIE_LEVEL_FIELDS = (
+    ("zombie_id", "u32"),
+    ("zombie_level", "u8"),
+)
+
+LEVELING_V2_ZOMBIE_FROST_BUILDUP_FIELDS = (
+    ("zombie_id", "u32"),
+    ("frost_buildup", "i32"),
+)
+
+LEVELING_V2_ZOMBIE_FROST_IMMUNE_FIELDS = (
+    ("zombie_id", "u32"),
+    ("frost_freeze_immune_timer", "i32"),
+)
+
+LEVELING_V2_ZOMBIE_BUTTER_IMMUNE_FIELDS = (
+    ("zombie_id", "u32"),
+    ("butter_stun_immune_timer", "i32"),
+)
+
+
+def _is_v2_plant_fusion_type(value: int) -> bool:
+    return (not isinstance(value, bool)) and isinstance(value, int) and (
+        value == 0 or (40 <= value <= 46)
+    )
+
+
+def _is_valid_plant_fusion_type(value: int) -> bool:
+    return (not isinstance(value, bool)) and isinstance(value, int) and (
+        (1 <= value <= 21) or (30 <= value <= 35) or (40 <= value <= 46)
+    )
+
+
+def _parse_leveling_records(field_data: bytes, field_spec: tuple, record_size: int, path: str) -> list:
+    if len(field_data) < 4:
+        raise ConvError(f"{path}: truncated leveling record list")
+    r = BinaryReader(field_data)
+    count = r.read_u32()
+    if count > LEVELING_MAX_RECORDS or r.remaining != count * record_size:
+        raise ConvError(f"{path}: invalid record count {count} for {len(field_data)} bytes")
+    items = []
+    for i in range(count):
+        item = {}
+        for key, kind in field_spec:
+            item[key] = parse_schema_field(kind, None, r, f"{path}[{i}].{key}")
+        items.append(item)
+    return items
+
+
+def _write_leveling_records(items, field_spec: tuple, path: str) -> bytes:
+    if not isinstance(items, list):
+        raise ConvError(f"{path}: expected a list")
+    if len(items) > LEVELING_MAX_RECORDS:
+        raise ConvError(f"{path}: record count {len(items)} exceeds {LEVELING_MAX_RECORDS}")
+    w = BinaryWriter()
+    w.write_u32(len(items))
+    for i, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise ConvError(f"{path}[{i}]: expected a mapping")
+        for key, kind in field_spec:
+            if key not in item:
+                raise ConvError(f"{path}[{i}]: missing required field {key!r}")
+            write_schema_field(kind, None, item[key], w, f"{path}[{i}].{key}")
+    return w.get_bytes()
+
+
+def parse_leveling(data: bytes) -> dict:
+    fields = parse_tlv_fields(data)
+    section = {}
+    for field_id, field_data in fields.items():
+        if field_id == 1:
+            if len(field_data) != 1:
+                raise ConvError("leveling.enabled: expected 1 byte")
+            section["enabled"] = BinaryReader(field_data).read_bool()
+        elif field_id == 2:
+            if len(field_data) != 4:
+                raise ConvError("leveling.flag_wave_elites_spawned: expected 4 bytes")
+            section["flag_wave_elites_spawned"] = BinaryReader(field_data).read_i32()
+        elif field_id == 3:
+            if len(field_data) < 4:
+                raise ConvError("leveling.pending_mastery_xp: truncated list")
+            r = BinaryReader(field_data)
+            count = r.read_u32()
+            if count > LEVELING_MAX_SEED_COUNT or r.remaining != count * 4:
+                raise ConvError(f"leveling.pending_mastery_xp: invalid count {count} "
+                                f"for {len(field_data)} bytes")
+            section["pending_mastery_xp"] = Flow([r.read_i32() for _ in range(count)])
+        elif field_id == 4:
+            section["plants"] = _parse_leveling_records(
+                field_data, LEVELING_PLANT_FIELDS, LEVELING_PLANT_RECORD_SIZE, "leveling.plants")
+        elif field_id == 5:
+            section["zombies"] = _parse_leveling_records(
+                field_data, LEVELING_ZOMBIE_FIELDS, LEVELING_ZOMBIE_RECORD_SIZE, "leveling.zombies")
+        elif field_id == 6:
+            section["projectiles"] = _parse_leveling_records(
+                field_data, LEVELING_PROJECTILE_FIELDS, LEVELING_PROJECTILE_RECORD_SIZE,
+                "leveling.projectiles")
+        elif field_id == 7:
+            fusions = _parse_leveling_records(
+                field_data, LEVELING_FUSION_FIELDS, LEVELING_FUSION_RECORD_SIZE,
+                "leveling.fusions")
+            for i, rec in enumerate(fusions):
+                ft = rec["fusion_type"]
+                if not _is_valid_plant_fusion_type(ft):
+                    raise ConvError(
+                        f"leveling.fusions[{i}].fusion_type: invalid fusion type {ft} "
+                        "(valid: 1..21, 30..35, or 40..46; 22..29 and 36..39 reserved)")
+            section["fusions"] = fusions
+        elif field_id == 8:
+            section["fusion_projectiles"] = _parse_leveling_records(
+                field_data, LEVELING_FUSION_PROJ_FIELDS, LEVELING_FUSION_PROJ_RECORD_SIZE,
+                "leveling.fusion_projectiles")
+        elif field_id == 9:
+            if len(field_data) != LEVELING_HERO_SKILLS_SIZE:
+                raise ConvError(
+                    f"leveling.hero_skills: expected {LEVELING_HERO_SKILLS_SIZE} bytes, "
+                    f"got {len(field_data)}")
+            r = BinaryReader(field_data)
+            section["hero_skills"] = {
+                key: parse_schema_field(kind, None, r, f"leveling.hero_skills.{key}")
+                for key, kind in LEVELING_HERO_SKILLS_FIELDS
+            }
+        elif field_id == 10:
+            section["hero_plants"] = _parse_leveling_records(
+                field_data, LEVELING_HERO_PLANT_FIELDS, LEVELING_HERO_PLANT_RECORD_SIZE,
+                "leveling.hero_plants")
+        elif field_id == 11:
+            section["boss_zombies"] = _parse_leveling_records(
+                field_data, LEVELING_BOSS_ZOMBIE_FIELDS, LEVELING_BOSS_ZOMBIE_RECORD_SIZE,
+                "leveling.boss_zombies")
+        elif field_id == 12:
+            if len(field_data) != LEVELING_M6_BOARD_STATE_SIZE:
+                raise ConvError(
+                    f"leveling.m6_board_state: expected {LEVELING_M6_BOARD_STATE_SIZE} bytes, "
+                    f"got {len(field_data)}")
+            r = BinaryReader(field_data)
+            section["m6_board_state"] = {
+                key: parse_schema_field(kind, None, r, f"leveling.m6_board_state.{key}")
+                for key, kind in LEVELING_M6_BOARD_STATE_FIELDS
+            }
+        elif field_id == 13:
+            section["mutant_zombies"] = _parse_leveling_records(
+                field_data, LEVELING_MUTANT_ZOMBIE_FIELDS, LEVELING_MUTANT_ZOMBIE_RECORD_SIZE,
+                "leveling.mutant_zombies")
+        elif field_id == 14:
+            section["fusion_partners"] = _parse_leveling_records(
+                field_data, LEVELING_FUSION_PARTNER_FIELDS, LEVELING_FUSION_PARTNER_RECORD_SIZE,
+                "leveling.fusion_partners")
+        elif field_id == 15:
+            section["hero_projectiles"] = _parse_leveling_records(
+                field_data, LEVELING_HERO_PROJ_FIELDS, LEVELING_HERO_PROJ_RECORD_SIZE,
+                "leveling.hero_projectiles")
+        elif field_id == 16:
+            if len(field_data) != LEVELING_M7_ROGUELIKE_SIZE:
+                raise ConvError(
+                    f"leveling.m7_roguelike: expected {LEVELING_M7_ROGUELIKE_SIZE} bytes, "
+                    f"got {len(field_data)}")
+            r = BinaryReader(field_data)
+            section["m7_roguelike"] = {
+                key: parse_schema_field(kind, None, r, f"leveling.m7_roguelike.{key}")
+                for key, kind in LEVELING_M7_ROGUELIKE_FIELDS
+            }
+        elif field_id == 17:
+            section["plant_specs"] = _parse_leveling_records(
+                field_data, LEVELING_PLANT_SPEC_FIELDS, LEVELING_PLANT_SPEC_RECORD_SIZE,
+                "leveling.plant_specs")
+        elif field_id == 18:
+            if len(field_data) != LEVELING_BOSS_RAID_STATE_SIZE:
+                raise ConvError(
+                    f"leveling.boss_raid_state: expected {LEVELING_BOSS_RAID_STATE_SIZE} bytes, "
+                    f"got {len(field_data)}")
+            r = BinaryReader(field_data)
+            section["boss_raid_state"] = {
+                key: parse_schema_field(kind, None, r, f"leveling.boss_raid_state.{key}")
+                for key, kind in LEVELING_BOSS_RAID_STATE_FIELDS
+            }
+        elif field_id == 19:
+            min_size = LEVELING_ZEN_DEFENSE_HEADER_SIZE + 4
+            if len(field_data) < min_size:
+                raise ConvError(
+                    f"leveling.zen_defense_state: expected at least {min_size} bytes, "
+                    f"got {len(field_data)}")
+            r = BinaryReader(field_data)
+            zen = {
+                key: parse_schema_field(kind, None, r, f"leveling.zen_defense_state.{key}")
+                for key, kind in LEVELING_ZEN_DEFENSE_HEADER_FIELDS
+            }
+            pot_count = r.read_u32()
+            if (pot_count > LEVELING_MAX_ZEN_DEFENSE_POTS or
+                    r.remaining != pot_count * LEVELING_ZEN_DEFENSE_POT_RECORD_SIZE):
+                raise ConvError(
+                    f"leveling.zen_defense_state: invalid pot count {pot_count} "
+                    f"for {len(field_data)} bytes")
+            zen["pot_ids"] = Flow([r.read_u32() for _ in range(pot_count)])
+            section["zen_defense_state"] = zen
+        elif field_id == 20:
+            if len(field_data) != LEVELING_V2_LADDER_COOLDOWN_SIZE:
+                raise ConvError(
+                    f"leveling.ladder_cooldown_cs: expected {LEVELING_V2_LADDER_COOLDOWN_SIZE} bytes, "
+                    f"got {len(field_data)}")
+            section["ladder_cooldown_cs"] = BinaryReader(field_data).read_i32()
+        elif field_id == 21:
+            v2_fusions = _parse_leveling_records(
+                field_data, LEVELING_V2_PLANT_FUSION_FIELDS,
+                LEVELING_V2_PLANT_FUSION_RECORD_SIZE, "leveling.v2_plant_fusions")
+            for i, rec in enumerate(v2_fusions):
+                ft = rec["fusion_type"]
+                if not _is_v2_plant_fusion_type(ft):
+                    raise ConvError(
+                        f"leveling.v2_plant_fusions[{i}].fusion_type: invalid v2 fusion type {ft} "
+                        "(valid: 0 or 40..46)")
+            section["v2_plant_fusions"] = v2_fusions
+        elif field_id == 22:
+            section["v2_plant_volley_counters"] = _parse_leveling_records(
+                field_data, LEVELING_V2_PLANT_VOLLEY_FIELDS,
+                LEVELING_V2_PLANT_VOLLEY_RECORD_SIZE, "leveling.v2_plant_volley_counters")
+        elif field_id == 23:
+            v2_zlevels = _parse_leveling_records(
+                field_data, LEVELING_V2_ZOMBIE_LEVEL_FIELDS,
+                LEVELING_V2_ZOMBIE_LEVEL_RECORD_SIZE, "leveling.v2_zombie_levels")
+            for i, rec in enumerate(v2_zlevels):
+                lv = rec["zombie_level"]
+                if not (1 <= lv <= 5):
+                    raise ConvError(
+                        f"leveling.v2_zombie_levels[{i}].zombie_level: invalid level {lv} "
+                        "(valid: 1..5)")
+            section["v2_zombie_levels"] = v2_zlevels
+        elif field_id == 24:
+            section["v2_zombie_frost_buildup"] = _parse_leveling_records(
+                field_data, LEVELING_V2_ZOMBIE_FROST_BUILDUP_FIELDS,
+                LEVELING_V2_ZOMBIE_FROST_BUILDUP_RECORD_SIZE, "leveling.v2_zombie_frost_buildup")
+        elif field_id == 25:
+            section["v2_zombie_frost_immune"] = _parse_leveling_records(
+                field_data, LEVELING_V2_ZOMBIE_FROST_IMMUNE_FIELDS,
+                LEVELING_V2_ZOMBIE_FROST_IMMUNE_RECORD_SIZE, "leveling.v2_zombie_frost_immune")
+        elif field_id == 26:
+            section["v2_zombie_butter_immune"] = _parse_leveling_records(
+                field_data, LEVELING_V2_ZOMBIE_BUTTER_IMMUNE_FIELDS,
+                LEVELING_V2_ZOMBIE_BUTTER_IMMUNE_RECORD_SIZE, "leveling.v2_zombie_butter_immune")
+        else:
+            section[f"_unknown_{field_id}"] = _b64(field_data)
+    return section
+
+
+def write_leveling(section: dict, path: str) -> bytes:
+    if section is None:
+        return b""
+    if not isinstance(section, dict):
+        raise ConvError(f"{path}: expected a mapping")
+    fields = {}
+    for key, value in section.items():
+        if key.startswith("_unknown_"):
+            try:
+                field_id = int(key[len("_unknown_"):])
+            except ValueError:
+                raise ConvError(f"{path}: malformed preservation key {key!r}")
+            fields[field_id] = _unb64(value, f"{path}.{key}")
+    if "enabled" in section:
+        w = BinaryWriter()
+        write_schema_field("bool", None, section["enabled"], w, f"{path}.enabled")
+        fields[1] = w.get_bytes()
+    if "flag_wave_elites_spawned" in section:
+        w = BinaryWriter()
+        write_schema_field("i32", None, section["flag_wave_elites_spawned"], w,
+                           f"{path}.flag_wave_elites_spawned")
+        fields[2] = w.get_bytes()
+    if "pending_mastery_xp" in section:
+        pending = section["pending_mastery_xp"]
+        if not isinstance(pending, list):
+            raise ConvError(f"{path}.pending_mastery_xp: expected a list")
+        if len(pending) > LEVELING_MAX_SEED_COUNT:
+            raise ConvError(f"{path}.pending_mastery_xp: count {len(pending)} "
+                            f"exceeds {LEVELING_MAX_SEED_COUNT}")
+        w = BinaryWriter()
+        w.write_u32(len(pending))
+        for i, xp in enumerate(pending):
+            write_schema_field("i32", None, xp, w, f"{path}.pending_mastery_xp[{i}]")
+        fields[3] = w.get_bytes()
+    if "plants" in section:
+        fields[4] = _write_leveling_records(
+            section["plants"], LEVELING_PLANT_FIELDS, f"{path}.plants")
+    if "zombies" in section:
+        fields[5] = _write_leveling_records(
+            section["zombies"], LEVELING_ZOMBIE_FIELDS, f"{path}.zombies")
+    if "projectiles" in section:
+        fields[6] = _write_leveling_records(
+            section["projectiles"], LEVELING_PROJECTILE_FIELDS, f"{path}.projectiles")
+    if "fusions" in section:
+        fusions = section["fusions"]
+        if isinstance(fusions, list):
+            for i, rec in enumerate(fusions):
+                if isinstance(rec, dict) and "fusion_type" in rec:
+                    ft = rec["fusion_type"]
+                    if not _is_valid_plant_fusion_type(ft):
+                        raise ConvError(
+                            f"{path}.fusions[{i}].fusion_type: invalid fusion type {ft!r} "
+                            "(valid: 1..21, 30..35, or 40..46; 22..29 and 36..39 reserved)")
+        fields[7] = _write_leveling_records(
+            fusions, LEVELING_FUSION_FIELDS, f"{path}.fusions")
+    if "fusion_projectiles" in section:
+        fields[8] = _write_leveling_records(
+            section["fusion_projectiles"], LEVELING_FUSION_PROJ_FIELDS,
+            f"{path}.fusion_projectiles")
+    if "hero_skills" in section:
+        hero_skills = section["hero_skills"]
+        if not isinstance(hero_skills, dict):
+            raise ConvError(f"{path}.hero_skills: expected a mapping")
+        w = BinaryWriter()
+        for key, kind in LEVELING_HERO_SKILLS_FIELDS:
+            if key not in hero_skills:
+                raise ConvError(f"{path}.hero_skills: missing required field {key!r}")
+            write_schema_field(kind, None, hero_skills[key], w, f"{path}.hero_skills.{key}")
+        fields[9] = w.get_bytes()
+    if "hero_plants" in section:
+        fields[10] = _write_leveling_records(
+            section["hero_plants"], LEVELING_HERO_PLANT_FIELDS, f"{path}.hero_plants")
+    if "boss_zombies" in section:
+        fields[11] = _write_leveling_records(
+            section["boss_zombies"], LEVELING_BOSS_ZOMBIE_FIELDS, f"{path}.boss_zombies")
+    if "m6_board_state" in section:
+        m6_board_state = section["m6_board_state"]
+        if not isinstance(m6_board_state, dict):
+            raise ConvError(f"{path}.m6_board_state: expected a mapping")
+        w = BinaryWriter()
+        for key, kind in LEVELING_M6_BOARD_STATE_FIELDS:
+            if key not in m6_board_state:
+                raise ConvError(f"{path}.m6_board_state: missing required field {key!r}")
+            write_schema_field(kind, None, m6_board_state[key], w, f"{path}.m6_board_state.{key}")
+        fields[12] = w.get_bytes()
+    if "mutant_zombies" in section:
+        fields[13] = _write_leveling_records(
+            section["mutant_zombies"], LEVELING_MUTANT_ZOMBIE_FIELDS, f"{path}.mutant_zombies")
+    if "fusion_partners" in section:
+        fields[14] = _write_leveling_records(
+            section["fusion_partners"], LEVELING_FUSION_PARTNER_FIELDS, f"{path}.fusion_partners")
+    if "hero_projectiles" in section:
+        fields[15] = _write_leveling_records(
+            section["hero_projectiles"], LEVELING_HERO_PROJ_FIELDS, f"{path}.hero_projectiles")
+    if "m7_roguelike" in section:
+        m7_roguelike = section["m7_roguelike"]
+        if not isinstance(m7_roguelike, dict):
+            raise ConvError(f"{path}.m7_roguelike: expected a mapping")
+        w = BinaryWriter()
+        for key, kind in LEVELING_M7_ROGUELIKE_FIELDS:
+            if key not in m7_roguelike:
+                raise ConvError(f"{path}.m7_roguelike: missing required field {key!r}")
+            write_schema_field(kind, None, m7_roguelike[key], w, f"{path}.m7_roguelike.{key}")
+        fields[16] = w.get_bytes()
+    if "plant_specs" in section:
+        fields[17] = _write_leveling_records(
+            section["plant_specs"], LEVELING_PLANT_SPEC_FIELDS, f"{path}.plant_specs")
+    if "boss_raid_state" in section:
+        boss_raid = section["boss_raid_state"]
+        if not isinstance(boss_raid, dict):
+            raise ConvError(f"{path}.boss_raid_state: expected a mapping")
+        w = BinaryWriter()
+        for key, kind in LEVELING_BOSS_RAID_STATE_FIELDS:
+            if key not in boss_raid:
+                raise ConvError(f"{path}.boss_raid_state: missing required field {key!r}")
+            write_schema_field(kind, None, boss_raid[key], w, f"{path}.boss_raid_state.{key}")
+        fields[18] = w.get_bytes()
+    if "zen_defense_state" in section:
+        zen = section["zen_defense_state"]
+        if not isinstance(zen, dict):
+            raise ConvError(f"{path}.zen_defense_state: expected a mapping")
+        if "pot_ids" not in zen:
+            raise ConvError(f"{path}.zen_defense_state: missing required field 'pot_ids'")
+        pot_ids = zen["pot_ids"]
+        if not isinstance(pot_ids, list):
+            raise ConvError(f"{path}.zen_defense_state.pot_ids: expected a list")
+        if len(pot_ids) > LEVELING_MAX_ZEN_DEFENSE_POTS:
+            raise ConvError(
+                f"{path}.zen_defense_state.pot_ids: count {len(pot_ids)} "
+                f"exceeds {LEVELING_MAX_ZEN_DEFENSE_POTS}")
+        w = BinaryWriter()
+        for key, kind in LEVELING_ZEN_DEFENSE_HEADER_FIELDS:
+            if key not in zen:
+                raise ConvError(f"{path}.zen_defense_state: missing required field {key!r}")
+            write_schema_field(kind, None, zen[key], w, f"{path}.zen_defense_state.{key}")
+        w.write_u32(len(pot_ids))
+        for i, pot_id in enumerate(pot_ids):
+            write_schema_field("u32", None, pot_id, w, f"{path}.zen_defense_state.pot_ids[{i}]")
+        fields[19] = w.get_bytes()
+    if "ladder_cooldown_cs" in section:
+        cd = section["ladder_cooldown_cs"]
+        if isinstance(cd, bool) or not isinstance(cd, int):
+            raise ConvError(f"{path}.ladder_cooldown_cs: expected an integer, got {cd!r}")
+        if not 0 <= cd <= LEVELING_V2_LADDER_COOLDOWN_MAX_CS:
+            raise ConvError(
+                f"{path}.ladder_cooldown_cs: {cd} out of range "
+                f"(0..{LEVELING_V2_LADDER_COOLDOWN_MAX_CS})")
+        w = BinaryWriter()
+        write_schema_field("i32", None, cd, w, f"{path}.ladder_cooldown_cs")
+        fields[20] = w.get_bytes()
+    if "v2_plant_fusions" in section:
+        v2_fusions = section["v2_plant_fusions"]
+        if isinstance(v2_fusions, list):
+            for i, rec in enumerate(v2_fusions):
+                if isinstance(rec, dict) and "fusion_type" in rec:
+                    ft = rec["fusion_type"]
+                    if not _is_v2_plant_fusion_type(ft):
+                        raise ConvError(
+                            f"{path}.v2_plant_fusions[{i}].fusion_type: invalid v2 fusion type {ft!r} "
+                            "(valid: 0 or 40..46)")
+        fields[21] = _write_leveling_records(
+            v2_fusions, LEVELING_V2_PLANT_FUSION_FIELDS, f"{path}.v2_plant_fusions")
+    if "v2_plant_volley_counters" in section:
+        fields[22] = _write_leveling_records(
+            section["v2_plant_volley_counters"], LEVELING_V2_PLANT_VOLLEY_FIELDS,
+            f"{path}.v2_plant_volley_counters")
+    if "v2_zombie_levels" in section:
+        v2_zlevels = section["v2_zombie_levels"]
+        if isinstance(v2_zlevels, list):
+            for i, rec in enumerate(v2_zlevels):
+                if isinstance(rec, dict) and "zombie_level" in rec:
+                    lv = rec["zombie_level"]
+                    if isinstance(lv, bool) or not isinstance(lv, int) or not (1 <= lv <= 5):
+                        raise ConvError(
+                            f"{path}.v2_zombie_levels[{i}].zombie_level: invalid level {lv!r} "
+                            "(valid: 1..5)")
+        fields[23] = _write_leveling_records(
+            v2_zlevels, LEVELING_V2_ZOMBIE_LEVEL_FIELDS, f"{path}.v2_zombie_levels")
+    if "v2_zombie_frost_buildup" in section:
+        fields[24] = _write_leveling_records(
+            section["v2_zombie_frost_buildup"], LEVELING_V2_ZOMBIE_FROST_BUILDUP_FIELDS,
+            f"{path}.v2_zombie_frost_buildup")
+    if "v2_zombie_frost_immune" in section:
+        fields[25] = _write_leveling_records(
+            section["v2_zombie_frost_immune"], LEVELING_V2_ZOMBIE_FROST_IMMUNE_FIELDS,
+            f"{path}.v2_zombie_frost_immune")
+    if "v2_zombie_butter_immune" in section:
+        fields[26] = _write_leveling_records(
+            section["v2_zombie_butter_immune"], LEVELING_V2_ZOMBIE_BUTTER_IMMUNE_FIELDS,
+            f"{path}.v2_zombie_butter_immune")
+    return write_tlv_fields(fields)
+
+
 # ============================================================================
 # Save file <-> document
 # ============================================================================
@@ -1761,11 +2534,12 @@ CHUNK_SECTIONS = {
     "CURSOR": ("cursor", "singleton"),
     "CURSOR_PREVIEW": ("cursor_preview", "singleton"),
     "MUSIC": ("music", "singleton"),
+    "LEVELING": ("leveling", "leveling"),
 }
 
 SECTION_ORDER = ["board", "seed_bank", "seed_packets", "challenge", "plants", "zombies",
                  "projectiles", "coins", "mowers", "grid_items", "cursor", "cursor_preview",
-                 "music"]
+                 "music", "leveling"]
 
 
 def parse_save_file(data: bytes) -> dict:
@@ -1825,6 +2599,8 @@ def parse_save_file(data: bytes) -> dict:
                     read_tlv_blob(BinaryReader(inner)), schema, has_base, section)
             elif kind == "packets":
                 doc["sections"][section] = parse_seed_packets(inner, section)
+            elif kind == "leveling":
+                doc["sections"][section] = parse_leveling(read_tlv_blob(BinaryReader(inner)))
         except ConvError:
             doc["binary_chunks"][label] = _b64(chunk_data)
     return doc
@@ -1866,6 +2642,8 @@ def write_save_file(doc: dict, warnings: list) -> bytes:
                     doc["sections"].get(section), schema, has_base, path))
             elif kind == "packets":
                 inner = write_seed_packets(doc["sections"].get(section), path)
+            elif kind == "leveling":
+                inner = write_tlv_blob(write_leveling(doc["sections"].get(section), path))
             w = BinaryWriter()
             w.write_u32(1)
             w.write_u32(1)
@@ -2005,6 +2783,86 @@ def import_document(data, warnings: list) -> dict:
                 raise ConvError(f"{path}: expected a mapping")
             schema, has_base = SINGLETON_CHUNKS[section]
             _check_item(value, schema, has_base, False, path, warnings)
+            doc["sections"][section] = value
+        elif section == "leveling":
+            if not isinstance(value, dict):
+                raise ConvError(f"{path}: expected a mapping")
+            known_leveling = {
+                "enabled", "flag_wave_elites_spawned", "pending_mastery_xp",
+                "plants", "zombies", "projectiles",
+                "fusions", "fusion_projectiles",
+                "hero_skills", "hero_plants", "boss_zombies",
+                "m6_board_state", "mutant_zombies", "fusion_partners", "hero_projectiles",
+                "m7_roguelike",
+                "plant_specs", "boss_raid_state", "zen_defense_state",
+                "ladder_cooldown_cs",
+                "v2_plant_fusions", "v2_plant_volley_counters",
+                "v2_zombie_levels", "v2_zombie_frost_buildup",
+                "v2_zombie_frost_immune", "v2_zombie_butter_immune",
+            }
+            _warn_unknown_keys(value, known_leveling, path, warnings)
+            for list_key, spec in (
+                ("plants", LEVELING_PLANT_FIELDS),
+                ("zombies", LEVELING_ZOMBIE_FIELDS),
+                ("projectiles", LEVELING_PROJECTILE_FIELDS),
+                ("fusions", LEVELING_FUSION_FIELDS),
+                ("fusion_projectiles", LEVELING_FUSION_PROJ_FIELDS),
+                ("hero_plants", LEVELING_HERO_PLANT_FIELDS),
+                ("boss_zombies", LEVELING_BOSS_ZOMBIE_FIELDS),
+                ("mutant_zombies", LEVELING_MUTANT_ZOMBIE_FIELDS),
+                ("fusion_partners", LEVELING_FUSION_PARTNER_FIELDS),
+                ("hero_projectiles", LEVELING_HERO_PROJ_FIELDS),
+                ("plant_specs", LEVELING_PLANT_SPEC_FIELDS),
+                ("v2_plant_fusions", LEVELING_V2_PLANT_FUSION_FIELDS),
+                ("v2_plant_volley_counters", LEVELING_V2_PLANT_VOLLEY_FIELDS),
+                ("v2_zombie_levels", LEVELING_V2_ZOMBIE_LEVEL_FIELDS),
+                ("v2_zombie_frost_buildup", LEVELING_V2_ZOMBIE_FROST_BUILDUP_FIELDS),
+                ("v2_zombie_frost_immune", LEVELING_V2_ZOMBIE_FROST_IMMUNE_FIELDS),
+                ("v2_zombie_butter_immune", LEVELING_V2_ZOMBIE_BUTTER_IMMUNE_FIELDS),
+            ):
+                entries = value.get(list_key)
+                if entries is not None:
+                    if not isinstance(entries, list):
+                        raise ConvError(f"{path}.{list_key}: expected a list")
+                    known_entry = {k for k, _kind in spec}
+                    for i, entry in enumerate(entries):
+                        if not isinstance(entry, dict):
+                            raise ConvError(f"{path}.{list_key}[{i}]: expected a mapping")
+                        _warn_unknown_keys(entry, known_entry, f"{path}.{list_key}[{i}]", warnings)
+            hero_skills = value.get("hero_skills")
+            if hero_skills is not None:
+                if not isinstance(hero_skills, dict):
+                    raise ConvError(f"{path}.hero_skills: expected a mapping")
+                known_hero_skills = {k for k, _kind in LEVELING_HERO_SKILLS_FIELDS}
+                _warn_unknown_keys(hero_skills, known_hero_skills, f"{path}.hero_skills", warnings)
+            m6_board_state = value.get("m6_board_state")
+            if m6_board_state is not None:
+                if not isinstance(m6_board_state, dict):
+                    raise ConvError(f"{path}.m6_board_state: expected a mapping")
+                known_m6_board_state = {k for k, _kind in LEVELING_M6_BOARD_STATE_FIELDS}
+                _warn_unknown_keys(m6_board_state, known_m6_board_state,
+                                   f"{path}.m6_board_state", warnings)
+            m7_roguelike = value.get("m7_roguelike")
+            if m7_roguelike is not None:
+                if not isinstance(m7_roguelike, dict):
+                    raise ConvError(f"{path}.m7_roguelike: expected a mapping")
+                known_m7_roguelike = {k for k, _kind in LEVELING_M7_ROGUELIKE_FIELDS}
+                _warn_unknown_keys(m7_roguelike, known_m7_roguelike,
+                                   f"{path}.m7_roguelike", warnings)
+            boss_raid_state = value.get("boss_raid_state")
+            if boss_raid_state is not None:
+                if not isinstance(boss_raid_state, dict):
+                    raise ConvError(f"{path}.boss_raid_state: expected a mapping")
+                known_boss_raid = {k for k, _kind in LEVELING_BOSS_RAID_STATE_FIELDS}
+                _warn_unknown_keys(boss_raid_state, known_boss_raid,
+                                   f"{path}.boss_raid_state", warnings)
+            zen_defense_state = value.get("zen_defense_state")
+            if zen_defense_state is not None:
+                if not isinstance(zen_defense_state, dict):
+                    raise ConvError(f"{path}.zen_defense_state: expected a mapping")
+                known_zen = {k for k, _kind in LEVELING_ZEN_DEFENSE_HEADER_FIELDS} | {"pot_ids"}
+                _warn_unknown_keys(zen_defense_state, known_zen,
+                                   f"{path}.zen_defense_state", warnings)
             doc["sections"][section] = value
     return doc
 
@@ -2146,6 +3004,109 @@ def print_info(doc: dict, file_size: int):
         tune = merge_tiers(music).get("cur_music_tune")
         if tune not in (None, "MUSIC_TUNE_NONE", -1):
             print(f"\n[Music] {_disp(tune)}")
+
+    leveling = sections.get("leveling")
+    if leveling:
+        print("\n[Leveling]")
+        print(f"  Enabled: {'yes' if leveling.get('enabled') else 'no'}")
+        print(f"  Flag wave elites spawned: {leveling.get('flag_wave_elites_spawned', 0)}")
+        pending = leveling.get("pending_mastery_xp", [])
+        nonzero_pending = sum(1 for xp in pending if xp)
+        print(f"  Pending mastery XP entries: {len(pending)} ({nonzero_pending} non-zero)")
+        print(f"  Records: {len(leveling.get('plants', []))} plants, "
+              f"{len(leveling.get('zombies', []))} zombies, "
+              f"{len(leveling.get('projectiles', []))} projectiles")
+        fusions = leveling.get("fusions", [])
+        fusion_projs = leveling.get("fusion_projectiles", [])
+        hero_plants = leveling.get("hero_plants", [])
+        boss_zombies = leveling.get("boss_zombies", [])
+        if fusions or fusion_projs:
+            print(f"  Fusions: {len(fusions)} plants, {len(fusion_projs)} projectiles")
+        hero_skills = leveling.get("hero_skills")
+        if hero_skills:
+            print(f"  Tactical energy: {hero_skills.get('tactical_energy', 0)}/{LEVELING_MAX_TACTICAL_ENERGY}  "
+                  f"overdrive: {hero_skills.get('overdrive_timer', 0)} cs  "
+                  f"last boss wave: {hero_skills.get('last_boss_hero_wave', -1)}")
+        if hero_plants or boss_zombies:
+            print(f"  Heroes: {len(hero_plants)} plants, {len(boss_zombies)} boss zombies")
+        m6_board_state = leveling.get("m6_board_state")
+        if m6_board_state:
+            diff_names = {0: "Standard", 1: "Hard", 2: "Inferno"}
+            tier = m6_board_state.get("difficulty_tier", 0)
+            tier_label = diff_names.get(tier, str(tier))
+            print(f"  Difficulty: {tier_label}  "
+                  f"combo: {m6_board_state.get('last_skill_cast_id', -1)}/{m6_board_state.get('skill_combo_timer', 0)} cs  "
+                  f"cmd cd: {m6_board_state.get('command_order_cooldown', 0)} cs  "
+                  f"decay: {m6_board_state.get('overcharge_decay_timer', 0)} cs")
+        mutant_zombies = leveling.get("mutant_zombies", [])
+        fusion_partners = leveling.get("fusion_partners", [])
+        hero_projectiles = leveling.get("hero_projectiles", [])
+        if mutant_zombies or fusion_partners or hero_projectiles:
+            print(f"  M6 entities: {len(mutant_zombies)} mutants, "
+                  f"{len(fusion_partners)} fusion partners, "
+                  f"{len(hero_projectiles)} hero projectiles")
+        m7_roguelike = leveling.get("m7_roguelike")
+        if m7_roguelike:
+            relic_mask = m7_roguelike.get("acquired_relic_mask", 0)
+            relic_count = bin(relic_mask).count("1") if isinstance(relic_mask, int) and relic_mask >= 0 else 0
+            print(f"  M7 roguelike: {relic_count} relics  "
+                  f"pending offers: {m7_roguelike.get('pending_offer_count', 0)}  "
+                  f"last draft wave: {m7_roguelike.get('last_draft_flag_wave', -1)}  "
+                  f"solar accum: {m7_roguelike.get('solar_dynamo_sun_accum', 0)}")
+        plant_specs = leveling.get("plant_specs", [])
+        if plant_specs:
+            print(f"  M8 plant specs: {len(plant_specs)} plants")
+        boss_raid = leveling.get("boss_raid_state")
+        if boss_raid:
+            r = decode_boss_raid_reserved(boss_raid)
+            print(f"  M8 boss raid: active={boss_raid.get('raid_active', 0)}  "
+                  f"phase={boss_raid.get('raid_phase', 0)}  "
+                  f"breaks={boss_raid.get('phase_break_count', 0)}")
+            print(f"    M9 flags: enrage_init={int(r['enrage_init'])}  "
+                  f"enrage_stacks={r['enrage_stacks']}/{RAID_MAX_ENRAGE_STACKS}  "
+                  f"slam_mid_beep={int(r['slam_mid_beep'])}")
+            row_label = "none" if r["slam_target_row"] < 0 else str(r["slam_target_row"])
+            print(f"    M9 slam: telegraph={r['slam_telegraph_cs']} cs  "
+                  f"target_row={row_label}  "
+                  f"active_summons={r['active_summon_count']}")
+            print(f"    M9 P1 adaptive: dominant={r['dominant_bucket_name']}({r['dominant_bucket']})  "
+                  f"kin={r['kinetic_damage']}  "
+                  f"cry={r['cryo_damage']}  "
+                  f"prc={r['pierce_blast_damage']}")
+        zen_def = leveling.get("zen_defense_state")
+        if zen_def:
+            z = decode_zen_defense_reserved(zen_def)
+            print(f"  M8 zen defense: active={zen_def.get('garden_defense_active', 0)}  "
+                  f"wave={zen_def.get('garden_defense_wave', 0)}  "
+                  f"pots={len(zen_def.get('pot_ids', []))}")
+            apex_ids = ",".join(str(fid) for fid in z["first_apex_fusion_ids"]) or "none"
+            draft_waves = ",".join(str(w) for w in z["post_wave_draft_done_waves"]) or "none"
+            print(f"    M9 meta: first_apex=0x{z['first_apex_mask']:02x} [{apex_ids}]  "
+                  f"mowers_used={z['mowers_used']}  "
+                  f"draft_done_waves=[{draft_waves}]")
+        if "ladder_cooldown_cs" in leveling:
+            print(f"  v2.0 ladder cooldown: {leveling['ladder_cooldown_cs']} cs")
+        v2_fusions = leveling.get("v2_plant_fusions", [])
+        if v2_fusions:
+            fusion_counts = {}
+            for rec in v2_fusions:
+                ft = rec.get("fusion_type", 0)
+                name = PLANT_FUSION_TYPE.get(ft, str(ft))
+                fusion_counts[name] = fusion_counts.get(name, 0) + 1
+            summary = ", ".join(f"{name} x{count}" for name, count in
+                                sorted(fusion_counts.items(), key=lambda kv: -kv[1]))
+            print(f"  v2.0 fusions: {len(v2_fusions)} ({summary})")
+        v2_volleys = leveling.get("v2_plant_volley_counters", [])
+        v2_zlevels = leveling.get("v2_zombie_levels", [])
+        v2_frost = leveling.get("v2_zombie_frost_buildup", [])
+        v2_fimm = leveling.get("v2_zombie_frost_immune", [])
+        v2_bimm = leveling.get("v2_zombie_butter_immune", [])
+        if v2_volleys or v2_zlevels or v2_frost or v2_fimm or v2_bimm:
+            print(f"  v2.0 state: {len(v2_volleys)} volley counters, "
+                  f"{len(v2_zlevels)} zombie levels, "
+                  f"{len(v2_frost)} frost buildups, "
+                  f"{len(v2_fimm)} frost immunes, "
+                  f"{len(v2_bimm)} butter immunes")
 
 
 # ============================================================================

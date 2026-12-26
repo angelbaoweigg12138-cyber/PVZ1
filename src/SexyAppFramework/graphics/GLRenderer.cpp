@@ -92,21 +92,98 @@ V2F vec4 v_meta;
 			else
 				texel = TEX2D(u_tex3, uv);
 			float fx = floor(v_meta.y * 0.5);
-			if (fx > 2.5) {
-				texel.rgb = vec3(1.0);
-			} else if (fx > 0.5) {
-				// HSL lum/sat scaling with unchanged hue: HSL->RGB stays linear in c along (c - min) / (max - min).
+			if (fx > 8.5) {
+				// ExposedGold (fx=9): luminous solar-gold + crisp specular lift for EXPOSED window & Apex shimmer.
+				// Works on both character sprites (retains dark ink & subtle hue separation) and radial glow masks.
 				vec3 c = texel.rgb;
-				float mx = max(c.r, max(c.g, c.b));
-				float mn = min(c.r, min(c.g, c.b));
-				float d = mx - mn;
-				float l = (mx + mn) * ((fx < 1.5) ? 0.9 : 0.6);
-				float s = (d / max(1.0 - abs(mx + mn - 1.0), 1e-4)) * ((fx < 1.5) ? 0.2 : 0.3);
-				float v = (l <= 0.5) ? l * (1.0 + s) : l + s - l * s;
-				float y = 2.0 * l - v;
-				texel.rgb = clamp(y + (v - y) * (c - mn) / max(d, 1e-4), 0.0, 1.0);
+				float a = texel.a;
+				float lum = dot(c, vec3(0.299, 0.587, 0.114));
+				float hi = clamp(lum * 1.18, 0.0, 1.0);
+				float hi2 = hi * hi;
+				float spec = hi2 * hi2; // hi^4 without pow(0, ...)
+				vec3 chroma = (c - vec3(lum)) * 0.22;
+				vec3 gold = mix(vec3(0.16, 0.08, 0.015), vec3(1.0, 0.80, 0.20), clamp(hi * 1.12, 0.0, 1.0));
+				gold = mix(gold, vec3(1.0, 0.98, 0.78), clamp(spec * 0.85, 0.0, 1.0));
+				float rim = clamp(1.0 - abs(a - 0.50) * 4.0, 0.0, 1.0);
+				vec3 col = gold + chroma * vec3(0.55, 0.45, 0.20) + vec3(1.0, 0.90, 0.42) * (rim * 0.34);
+				fragColor.rgb = clamp(col, 0.0, 1.0) * v_color.rgb;
+				fragColor.a = clamp(a * v_color.a * (1.0 + 0.16 * rim), 0.0, 1.0);
+			} else if (fx > 7.5) {
+				// EnrageCrimson (fx=8): urgent fiery crimson-magenta shift + high-contrast rim boost for Boss P4 Enrage.
+				// Works on both character sprites (keeps dark ink sharp & subtle hue separation) and radial glow masks.
+				vec3 c = texel.rgb;
+				float a = texel.a;
+				float lum = dot(c, vec3(0.299, 0.587, 0.114));
+				float hi = clamp((lum - 0.5) * 1.30 + 0.5, 0.0, 1.0);
+				float spec = hi * hi * hi; // hi^3 without pow(0, ...)
+				vec3 chroma = (c - vec3(lum)) * 0.28;
+				vec3 crimson = mix(vec3(0.10, 0.005, 0.045), vec3(1.0, 0.12, 0.34), clamp(hi * 1.18, 0.0, 1.0));
+				crimson = mix(crimson, vec3(1.0, 0.48, 0.72), spec * 0.45);
+				float rim = clamp(1.0 - abs(a - 0.50) * 4.0, 0.0, 1.0);
+				vec3 col = crimson + chroma * vec3(0.85, 0.35, 0.65) + vec3(1.0, 0.14, 0.56) * (rim * 0.45);
+				fragColor.rgb = clamp(col, 0.0, 1.0) * v_color.rgb;
+				fragColor.a = clamp(a * v_color.a * (1.0 + 0.20 * rim), 0.0, 1.0);
+			} else if (fx > 6.5) {
+				// ApexPrismatic (fx=7): single-tap iridescent gold-prismatic rim shimmer + white-hot core.
+				// Input: mGlowImage (or radial mask), v_color.rgb = elemental tint, v_color.a = opacity.
+				float a = texel.a;
+				float a2 = a * a;
+				float core = a2 * a2; // a^4 without pow(0, ...)
+				float rim = clamp(1.0 - abs(a - 0.50) * 4.0, 0.0, 1.0);
+				vec3 gold = vec3(1.0, 0.88, 0.42);
+				vec3 prism = mix(v_color.rgb, gold, rim * 0.65);
+				vec3 col = mix(prism, vec3(1.0, 0.99, 0.94), clamp(core * 1.18, 0.0, 1.0));
+				fragColor.rgb = clamp(col * (1.0 + 0.30 * core), 0.0, 1.0);
+				fragColor.a = clamp(a * v_color.a * (1.08 + 0.25 * rim), 0.0, 1.0);
+			} else if (fx > 5.5) {
+				// CoreChargeGlow (fx=6): single-tap volatile plasma orb/halo.
+				// Input: mGlowImage (or radial mask), v_color.rgb = hazard tint (amber->crimson->violet), v_color.a = opacity.
+				float a = texel.a;
+				float a2 = a * a;
+				float core = a2 * a2; // a^4 without pow(0, ...)
+				float ring = clamp(1.0 - abs(a - 0.42) * 5.2, 0.0, 1.0);
+				vec3 corona = mix(vec3(0.72, 0.16, 0.96), v_color.rgb, 0.45);
+				vec3 hot = vec3(1.0, 0.96, 0.82);
+				vec3 col = mix(corona, v_color.rgb * 1.18, clamp(a * 1.55, 0.0, 1.0));
+				col = mix(col, hot, clamp(core * 1.15, 0.0, 1.0));
+				col += vec3(0.28, 0.14, 0.36) * ring * (1.0 - core);
+				fragColor.rgb = clamp(col * (1.0 + 0.35 * core), 0.0, 1.0);
+				fragColor.a = clamp(a * v_color.a * (1.05 + 0.30 * ring), 0.0, 1.0);
+			} else if (fx > 4.5) {
+				// FrostfireBloom (fx=5): single-tap sapphire -> electric cyan -> white-hot frostfire flame.
+				// Input: mGlowImage (or flame sprite), v_color.rgb = accent tint, v_color.a = opacity.
+				float a = texel.a;
+				float a2 = a * a;
+				float core = a2 * a2; // a^4 without pow(0, ...)
+				vec3 outerSapphire = mix(vec3(0.08, 0.36, 0.98), v_color.rgb, 0.30);
+				vec3 midCyan = mix(vec3(0.26, 0.86, 1.0), v_color.rgb, 0.45);
+				vec3 innerIce = vec3(0.94, 0.99, 1.0);
+				vec3 col = mix(outerSapphire, midCyan, clamp(a * 1.45, 0.0, 1.0));
+				col = mix(col, innerIce, clamp(core * 1.25, 0.0, 1.0));
+				fragColor.rgb = clamp(col * texel.rgb * (1.0 + 0.45 * core), 0.0, 1.0);
+				fragColor.a = clamp(a * v_color.a * 1.15, 0.0, 1.0);
+			} else {
+				if (fx > 3.5) {
+					// ImpactFlash (fx=4): high-contrast silhouette flash preserving 15% internal ink/shading.
+					float lum = dot(texel.rgb, vec3(0.299, 0.587, 0.114));
+					float flashLift = 0.72 + 0.28 * lum;
+					texel.rgb = mix(texel.rgb, vec3(flashLift), 0.85);
+				} else if (fx > 2.5) {
+					texel.rgb = vec3(1.0);
+				} else if (fx > 0.5) {
+					// HSL lum/sat scaling with unchanged hue: HSL->RGB stays linear in c along (c - min) / (max - min).
+					vec3 c = texel.rgb;
+					float mx = max(c.r, max(c.g, c.b));
+					float mn = min(c.r, min(c.g, c.b));
+					float d = mx - mn;
+					float l = (mx + mn) * ((fx < 1.5) ? 0.9 : 0.6);
+					float s = (d / max(1.0 - abs(mx + mn - 1.0), 1e-4)) * ((fx < 1.5) ? 0.2 : 0.3);
+					float v = (l <= 0.5) ? l * (1.0 + s) : l + s - l * s;
+					float y = 2.0 * l - v;
+					texel.rgb = clamp(y + (v - y) * (c - mn) / max(d, 1e-4), 0.0, 1.0);
+				}
+				fragColor = texel * v_color;
 			}
-			fragColor = texel * v_color;
 		}
 		if (v_meta.w > 0.5) {
 			// Premultiplied normal uses the source alpha; additive clears it to keep the destination.
@@ -238,6 +315,11 @@ bool GLRenderer::Init(int theWidth, int theHeight)
 	glClearColor(0, 0, 0, 1);
 	glClear(GL_COLOR_BUFFER_BIT);
 
+	mCanvasWidth = theWidth;
+	mCanvasHeight = theHeight;
+	mViewOffsetX = 0.0f;
+	mViewOffsetY = 0.0f;
+
 	glUseProgram(mProgram.Get());
 	float ortho[16];
 	MakeOrthoMatrix(0, static_cast<float>(theWidth), static_cast<float>(theHeight), 0, -10, 10, ortho);
@@ -261,6 +343,37 @@ bool GLRenderer::Init(int theWidth, int theHeight)
 	mActiveTexUnit = 0;
 	InvalidateTextures();
 	return true;
+}
+
+void GLRenderer::SetViewOffset(float theOffsetX, float theOffsetY)
+{
+	if (!std::isfinite(theOffsetX)) theOffsetX = 0.0f;
+	if (!std::isfinite(theOffsetY)) theOffsetY = 0.0f;
+	if (theOffsetX == mViewOffsetX && theOffsetY == mViewOffsetY)
+		return;
+
+	if (!mProgram || mUfViewProjMtx < 0 || mCanvasWidth <= 0 || mCanvasHeight <= 0)
+	{
+		mViewOffsetX = theOffsetX;
+		mViewOffsetY = theOffsetY;
+		return;
+	}
+
+	Submit();
+	mViewOffsetX = theOffsetX;
+	mViewOffsetY = theOffsetY;
+
+	// Overscan pad == |offset| crops symmetrically so shifting never exposes clear-black strips inside the 4:3 viewport.
+	const float aWidth = static_cast<float>(mCanvasWidth);
+	const float aHeight = static_cast<float>(mCanvasHeight);
+	const float aPadX = std::min(std::abs(theOffsetX), aWidth * 0.25f);
+	const float aPadY = std::min(std::abs(theOffsetY), aHeight * 0.25f);
+	float anOrtho[16];
+	MakeOrthoMatrix(aPadX - theOffsetX, aWidth - aPadX - theOffsetX,
+					aHeight - aPadY - theOffsetY, aPadY - theOffsetY,
+					-10.0f, 10.0f, anOrtho);
+	glUseProgram(mProgram.Get());
+	glUniformMatrix4fv(mUfViewProjMtx, 1, GL_FALSE, anOrtho);
 }
 
 void GLRenderer::SelectUnit(int unit)

@@ -111,6 +111,11 @@ public:
 	void					SetLinearBlend(bool linear); // for DrawImageMatrix, DrawImageTransform, etc...
 	bool					GetLinearBlend();
 
+	void					SetImageFilter(ImageFilter theFilter);
+	ImageFilter				GetImageFilter() const;
+
+	void					SetViewOffset(float theOffsetX, float theOffsetY);
+
 	void					FillRect(int theX, int theY, int theWidth, int theHeight);
 	void					FillRect(const Rect& theRect);
 	void					DrawRect(int theX, int theY, int theWidth, int theHeight);

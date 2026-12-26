@@ -137,6 +137,11 @@ public:
 	TrialType						mTrialType;
 	bool							mDebugTrialLocked;
 	bool							mMuteSoundsForCutscene;
+	static constexpr int			MAX_LAST_CHOSEN_SEEDS = 10;
+	int								mGameSpeedMultiplier = 1;
+	int								mLastChosenSeedCount = 0;
+	SeedType						mLastChosenSeeds[MAX_LAST_CHOSEN_SEEDS] = {};
+	SeedType						mLastChosenImitaterTypes[MAX_LAST_CHOSEN_SEEDS] = {};
 
 public:
 	LawnApp();
@@ -230,6 +235,9 @@ public:
 	virtual void					ShowResourceError(bool doExit = false);
 	void							ToggleSlowMo();
 	void							ToggleFastMo();
+	int								GetGameSpeedMultiplier() const { return mGameSpeedMultiplier; }
+	void							SetGameSpeedMultiplier(int theMultiplier);
+	void							CycleGameSpeed();
 	void							PlayFoley(FoleyType theFoleyType);
 	void							PlayFoleyPitch(FoleyType theFoleyType, float thePitch);
 	void							PlaySample(intptr_t theSoundNum) override;

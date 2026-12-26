@@ -33,6 +33,7 @@
 #include "../Resources.h"
 #include "PvzpStringFile.h"
 #include "../GameConstants.h"
+#include "graphics/FallbackFont.h"
 #include "graphics/Font.h"
 #include "graphics/Graphics.h"
 #include "graphics/ImageFont.h"
@@ -450,6 +451,77 @@ void PvzpDrawStringMatrix(Graphics* g, const _Font* theFont, const SexyMatrix3& 
 		const char32_t aNextChar = aHasNext ? aFont->GetMappedChar(aNextRawChar) : 0;
 
 		int aMaxXPos = aCurXPos;
+		if (aFont->ShouldUseFallback(aChar))
+		{
+			const uint16_t aPixelSize = aFont->GetFallbackPixelSize();
+			const bool aBold = aFont->IsFallbackBold(aPixelSize);
+			const int aFallbackAdvance = FallbackFont::GetCharAdvance(aChar, aPixelSize, aBold);
+
+			int aLayerOrderOffset = 0;
+			for (auto aKernItr = aFont->mActiveLayerList.begin(); aKernItr != aFont->mActiveLayerList.end(); ++aKernItr, ++aLayerOrderOffset)
+			{
+				const FontLayer* aLayer = aKernItr->mBaseFontLayer;
+				double aScale = aFont->mScale;
+				const int aLayerPointSize = aLayer->mPointSize;
+				if (aLayerPointSize != 0)
+					aScale *= static_cast<double>(aFont->mPointSize) / static_cast<double>(aLayerPointSize);
+
+				const bool aIsOutline = aFont->IsOutlineLayer(aLayer);
+				FallbackGlyph aGlyph;
+				const bool aHasGlyph = FallbackFont::GetGlyph(aChar, aPixelSize, aBold, aIsOutline, aGlyph);
+				const int aCharWidth = aHasGlyph ? aGlyph.mAdvance : aFallbackAdvance;
+				const int aSpacing = (aNextChar != 0)
+					? ((aScale == 1.0) ? aLayer->mSpacing : static_cast<int>(aLayer->mSpacing * aScale))
+					: 0;
+
+				if (aHasGlyph && aGlyph.mHasImage && aGlyph.mImage != nullptr && aCurPoolIdx < POOL_SIZE)
+				{
+					const int aLayerOffsetX = (aScale == 1.0) ? aLayer->mOffset.mX : static_cast<int>(aLayer->mOffset.mX * aScale);
+					const int aLayerOffsetY = (aScale == 1.0) ? aLayer->mOffset.mY : static_cast<int>(aLayer->mOffset.mY * aScale);
+					const int anImageX = aCurXPos + aLayerOffsetX + aGlyph.mOffsetX;
+					const int anImageY = aLayerOffsetY + aGlyph.mOffsetY;
+
+					Color aColor;
+					aColor.mRed = std::min((theColor.mRed * aLayer->mColorMult.mRed / 255) + aLayer->mColorAdd.mRed, 255);
+					aColor.mGreen = std::min((theColor.mGreen * aLayer->mColorMult.mGreen / 255) + aLayer->mColorAdd.mGreen, 255);
+					aColor.mBlue = std::min((theColor.mBlue * aLayer->mColorMult.mBlue / 255) + aLayer->mColorAdd.mBlue, 255);
+					aColor.mAlpha = std::min((theColor.mAlpha * aLayer->mColorMult.mAlpha / 255) + aLayer->mColorAdd.mAlpha, 255);
+
+					aColor.mRed = (aColor.mRed * aLayer->mFallbackTint.mRed) / 255;
+					aColor.mGreen = (aColor.mGreen * aLayer->mFallbackTint.mGreen) / 255;
+					aColor.mBlue = (aColor.mBlue * aLayer->mFallbackTint.mBlue) / 255;
+
+					const int anOrder = aLayerOrderOffset + aLayer->mBaseOrder;
+					RenderCommand* aRenderCommand = &gRenderCommandPool[aCurPoolIdx++];
+					aRenderCommand->mImage = aGlyph.mImage;
+					aRenderCommand->mColor = aColor;
+					aRenderCommand->mDest[0] = anImageX;
+					aRenderCommand->mDest[1] = anImageY;
+					aRenderCommand->mSrc[0] = aGlyph.mSrcRect.mX;
+					aRenderCommand->mSrc[1] = aGlyph.mSrcRect.mY;
+					aRenderCommand->mSrc[2] = aGlyph.mSrcRect.mWidth;
+					aRenderCommand->mSrc[3] = aGlyph.mSrcRect.mHeight;
+					aRenderCommand->mMode = aLayer->mDrawMode;
+					aRenderCommand->mNext = nullptr;
+
+					const int anOrderIdx = std::clamp(anOrder + 128, 0, 255);
+					if (gRenderTail[anOrderIdx])
+					{
+						gRenderTail[anOrderIdx]->mNext = aRenderCommand;
+						gRenderTail[anOrderIdx] = aRenderCommand;
+					}
+					else
+					{
+						gRenderHead[anOrderIdx] = aRenderCommand;
+						gRenderTail[anOrderIdx] = aRenderCommand;
+					}
+				}
+
+				aMaxXPos = std::max(aMaxXPos, aCurXPos + aCharWidth + aSpacing);
+			}
+		}
+		else
+		{
 		for (auto aKernItr = aFont->mActiveLayerList.begin(); aKernItr != aFont->mActiveLayerList.end(); aKernItr++)
 		{
 			FontLayer* aLayer = aKernItr->mBaseFontLayer;
@@ -550,6 +622,7 @@ void PvzpDrawStringMatrix(Graphics* g, const _Font* theFont, const SexyMatrix3& 
 			//	aMaxXPos = aCurXPos;
 			//}
 			aMaxXPos = std::max(aMaxXPos, aCurXPos + aSpacing + aCharWidth);
+		}
 		}
 
 		aCurXPos = aMaxXPos;

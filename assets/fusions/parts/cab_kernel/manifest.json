@@ -1,0 +1,311 @@
+{
+  "id": "cab_kernel",
+  "logical_canvas": [
+    160,
+    160
+  ],
+  "foot_anchor_in_160": [
+    80,
+    152
+  ],
+  "tex_supersample": 2.0,
+  "parts": [
+    {
+      "file": "base_back.png",
+      "role": "base_back",
+      "z": 1,
+      "default_visible": true,
+      "png_size": [
+        173,
+        47
+      ],
+      "logical_size": [
+        86.5,
+        23.5
+      ],
+      "pivot_norm": [
+        0.5,
+        0.92
+      ],
+      "pivot_px": [
+        86.5,
+        43.24
+      ],
+      "offset": [
+        28.04,
+        -15.51
+      ],
+      "motion_100hz": "anchor static / subtle sway ±1°"
+    },
+    {
+      "file": "cup_back.png",
+      "role": "cup_back",
+      "z": 2,
+      "default_visible": true,
+      "png_size": [
+        131,
+        88
+      ],
+      "logical_size": [
+        65.5,
+        44.0
+      ],
+      "pivot_norm": [
+        0.5,
+        0.5
+      ],
+      "pivot_px": [
+        65.5,
+        44.0
+      ],
+      "offset": [
+        -38.54,
+        -82.81
+      ],
+      "motion_100hz": "follows arm pivot rotation"
+    },
+    {
+      "file": "proj_cabbage.png",
+      "role": "proj",
+      "z": 3,
+      "default_visible": true,
+      "png_size": [
+        100,
+        84
+      ],
+      "logical_size": [
+        50.0,
+        42.0
+      ],
+      "pivot_norm": [
+        0.5,
+        0.5
+      ],
+      "pivot_px": [
+        50.0,
+        42.0
+      ],
+      "offset": [
+        -41.43,
+        -92.88
+      ],
+      "motion_100hz": "follows arm; hide at release, regrow 0->1 over 0.45s"
+    },
+    {
+      "file": "proj_butter.png",
+      "role": "proj_alt",
+      "z": 3,
+      "default_visible": false,
+      "png_size": [
+        100,
+        85
+      ],
+      "logical_size": [
+        50.0,
+        42.5
+      ],
+      "pivot_norm": [
+        0.5,
+        0.5
+      ],
+      "pivot_px": [
+        50.0,
+        42.5
+      ],
+      "offset": [
+        -41.43,
+        -92.85
+      ],
+      "motion_100hz": "alternate butter projectile on butter volleys"
+    },
+    {
+      "file": "cup_front.png",
+      "role": "cup_front",
+      "z": 4,
+      "default_visible": true,
+      "png_size": [
+        131,
+        70
+      ],
+      "logical_size": [
+        65.5,
+        35.0
+      ],
+      "pivot_norm": [
+        0.5,
+        0.5
+      ],
+      "pivot_px": [
+        65.5,
+        35.0
+      ],
+      "offset": [
+        -39.12,
+        -76.88
+      ],
+      "motion_100hz": "follows arm pivot rotation"
+    },
+    {
+      "file": "arm.png",
+      "role": "arm",
+      "z": 5,
+      "default_visible": true,
+      "png_size": [
+        111,
+        74
+      ],
+      "logical_size": [
+        55.5,
+        37.0
+      ],
+      "pivot_norm": [
+        0.7563,
+        0.9946
+      ],
+      "pivot_px": [
+        83.94,
+        73.6
+      ],
+      "offset": [
+        24.78,
+        -60.69
+      ],
+      "motion_100hz": "idle sway ±3.5°; sling windup -32° -> whip +52°"
+    },
+    {
+      "file": "head.png",
+      "role": "head",
+      "z": 6,
+      "default_visible": true,
+      "png_size": [
+        169,
+        137
+      ],
+      "logical_size": [
+        84.5,
+        68.5
+      ],
+      "pivot_norm": [
+        0.5,
+        0.5
+      ],
+      "pivot_px": [
+        84.5,
+        68.5
+      ],
+      "offset": [
+        28.08,
+        -43.84
+      ],
+      "motion_100hz": "breathe bob ±1.6px, squash 1.04/0.96 on throw"
+    },
+    {
+      "file": "blink1.png",
+      "role": "blink1",
+      "z": 7,
+      "default_visible": false,
+      "png_size": [
+        83,
+        46
+      ],
+      "logical_size": [
+        41.5,
+        23.0
+      ],
+      "pivot_norm": [
+        0.5,
+        0.5
+      ],
+      "pivot_px": [
+        41.5,
+        23.0
+      ],
+      "offset": [
+        44.24,
+        -34.74
+      ],
+      "motion_100hz": "half-blink 60ms"
+    },
+    {
+      "file": "blink2.png",
+      "role": "blink2",
+      "z": 8,
+      "default_visible": false,
+      "png_size": [
+        83,
+        46
+      ],
+      "logical_size": [
+        41.5,
+        23.0
+      ],
+      "pivot_norm": [
+        0.5,
+        0.5
+      ],
+      "pivot_px": [
+        41.5,
+        23.0
+      ],
+      "offset": [
+        44.24,
+        -34.74
+      ],
+      "motion_100hz": "full-blink 90ms"
+    },
+    {
+      "file": "eyebrows.png",
+      "role": "eyebrows",
+      "z": 9,
+      "default_visible": true,
+      "png_size": [
+        84,
+        36
+      ],
+      "logical_size": [
+        42.0,
+        18.0
+      ],
+      "pivot_norm": [
+        0.5,
+        0.5
+      ],
+      "pivot_px": [
+        42.0,
+        18.0
+      ],
+      "offset": [
+        43.55,
+        -44.01
+      ],
+      "motion_100hz": "raise +2.5px on sling windup"
+    },
+    {
+      "file": "base_front.png",
+      "role": "base_front",
+      "z": 10,
+      "default_visible": true,
+      "png_size": [
+        153,
+        53
+      ],
+      "logical_size": [
+        76.5,
+        26.5
+      ],
+      "pivot_norm": [
+        0.5,
+        0.92
+      ],
+      "pivot_px": [
+        76.5,
+        48.76
+      ],
+      "offset": [
+        30.44,
+        -1.7
+      ],
+      "motion_100hz": "anchor squash ±1.5%"
+    }
+  ]
+}

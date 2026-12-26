@@ -66,6 +66,12 @@ enum class ImageFilter : uint8_t
 	WashedOut = 1,
 	LessWashedOut = 2,
 	White = 3,
+	ImpactFlash = 4,    // texMode =  9, fx = 4 (M8: luminance-preserving flash)
+	FrostfireBloom = 5, // texMode = 11, fx = 5 (M8: 3-band sapphire->cyan->white-hot flame bloom)
+	CoreChargeGlow = 6, // texMode = 13, fx = 6 (M8: violet-corona->tint->white-gold core plasma)
+	ApexPrismatic = 7,  // texMode = 15, fx = 7 (M8: gold-prismatic rim shimmer + white-hot core)
+	EnrageCrimson = 8,  // texMode = 17, fx = 8 (M9.2: fiery crimson-magenta shift + high-contrast rim boost)
+	ExposedGold = 9,    // texMode = 19, fx = 9 (M9.2: luminous solar-gold + crisp specular lift)
 };
 
 class Graphics;

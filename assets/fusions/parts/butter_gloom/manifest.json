@@ -1,0 +1,129 @@
+{
+  "id": "butter_gloom",
+  "format": "popcap_reanim_keyframes",
+  "keyframes_file": "reanim_keyframes.json",
+  "fps": 12.0,
+  "animations": {
+    "anim_blink": [
+      0,
+      4
+    ],
+    "anim_idle": [
+      5,
+      23
+    ],
+    "anim_sleep": [
+      24,
+      42
+    ],
+    "anim_shooting": [
+      43,
+      70
+    ]
+  },
+  "recommended_scale": 1.62,
+  "foot_center_reanim": [
+    41.5,
+    67.5
+  ],
+  "parts": [
+    {
+      "file": "base.png",
+      "png_size": [
+        71,
+        42
+      ]
+    },
+    {
+      "file": "head.png",
+      "png_size": [
+        83,
+        68
+      ]
+    },
+    {
+      "file": "stem1.png",
+      "png_size": [
+        23,
+        18
+      ]
+    },
+    {
+      "file": "stem2.png",
+      "png_size": [
+        24,
+        22
+      ]
+    },
+    {
+      "file": "stem3.png",
+      "png_size": [
+        15,
+        21
+      ]
+    },
+    {
+      "file": "shooter1y.png",
+      "png_size": [
+        29,
+        48
+      ]
+    },
+    {
+      "file": "shooter2y.png",
+      "png_size": [
+        22,
+        42
+      ]
+    },
+    {
+      "file": "shooter3y.png",
+      "png_size": [
+        13,
+        46
+      ]
+    },
+    {
+      "file": "shooter4.png",
+      "png_size": [
+        27,
+        100
+      ]
+    },
+    {
+      "file": "shooter5.png",
+      "png_size": [
+        32,
+        21
+      ]
+    },
+    {
+      "file": "face1.png",
+      "png_size": [
+        70,
+        53
+      ]
+    },
+    {
+      "file": "face2.png",
+      "png_size": [
+        70,
+        53
+      ]
+    },
+    {
+      "file": "blink1.png",
+      "png_size": [
+        60,
+        21
+      ]
+    },
+    {
+      "file": "blink2.png",
+      "png_size": [
+        61,
+        21
+      ]
+    }
+  ]
+}

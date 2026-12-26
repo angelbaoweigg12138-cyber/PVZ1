@@ -20,6 +20,7 @@
  */
 
 #include <time.h>
+#include <cmath>
 #include <algorithm>
 #include <SDL3/SDL.h>
 #include <format>
@@ -86,6 +87,891 @@ constexpr const int FOG_BLOW_RETURN_TIME = 2000;
 constexpr const int FLAG_RAISE_TIME = 100;
 
 bool gShownMoreSunTutorial = false;
+
+namespace
+{
+
+const Rect kSpeedToggleRect(681, 38, 36, 18);
+
+bool CanShowSpeedToggle(const Board* theBoard)
+{
+	if (!theBoard || !theBoard->mApp || theBoard->mApp->mPlayingDemoBuffer)
+		return false;
+	if (theBoard->mApp->mGameScene != GameScenes::SCENE_PLAYING)
+		return false;
+	if (!theBoard->mMenuButton || theBoard->mMenuButton->mBtnNoDraw)
+		return false;
+
+	const GameMode aMode = theBoard->mApp->mGameMode;
+	if (aMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN ||
+		aMode == GameMode::GAMEMODE_TREE_OF_WISDOM ||
+		aMode == GameMode::GAMEMODE_UPSELL ||
+		aMode == GameMode::GAMEMODE_INTRO)
+	{
+		return false;
+	}
+	return true;
+}
+
+void DrawSpeedTogglePill(Board* theBoard, Graphics* g)
+{
+	if (!CanShowSpeedToggle(theBoard))
+		return;
+
+	GraphicsStateGuard aGuard(*g);
+	const int aSpeed = std::clamp(theBoard->mApp->GetGameSpeedMultiplier(), 1, 3);
+	const bool aInteractive = theBoard->CanInteractWithBoardButtons() && !theBoard->mPaused;
+	const WidgetManager* aWM = theBoard->mApp->mWidgetManager.get();
+	const bool aHovered = aInteractive && aWM != nullptr &&
+		kSpeedToggleRect.Contains(aWM->mLastMouseX - theBoard->mX, aWM->mLastMouseY - theBoard->mY);
+
+	const int aAlphaScale = aInteractive ? 255 : 140;
+	const auto aScaleA = [aAlphaScale](int theA) -> int {
+		return std::clamp((theA * aAlphaScale) / 255, 0, 255);
+	};
+
+	Color aTop(30, 38, 34, aScaleA(205));
+	Color aBottom(16, 22, 18, aScaleA(218));
+	Color aBorder(156, 182, 162, aScaleA(195));
+	Color aTextCol(234, 240, 232, aScaleA(245));
+
+	if (aSpeed == 2)
+	{
+		aTop = Color(24, 92, 68, aScaleA(225));
+		aBottom = Color(14, 58, 44, aScaleA(235));
+		aBorder = Color(118, 232, 176, aScaleA(235));
+		aTextCol = Color(224, 255, 236, aScaleA(255));
+	}
+	else if (aSpeed == 3)
+	{
+		aTop = Color(128, 86, 20, aScaleA(232));
+		aBottom = Color(84, 50, 10, aScaleA(240));
+		aBorder = Color(255, 214, 106, aScaleA(245));
+		aTextCol = Color(255, 246, 206, aScaleA(255));
+	}
+
+	if (aHovered)
+	{
+		aTop.mRed = std::min(255, aTop.mRed + 24);
+		aTop.mGreen = std::min(255, aTop.mGreen + 24);
+		aTop.mBlue = std::min(255, aTop.mBlue + 24);
+		aBorder = Color(255, 255, 240, aScaleA(255));
+	}
+
+	LevelingVfx::DrawRoundedPanel(
+		g,
+		kSpeedToggleRect.mX,
+		kSpeedToggleRect.mY,
+		kSpeedToggleRect.mWidth,
+		kSpeedToggleRect.mHeight,
+		6,
+		aTop,
+		aBottom,
+		aBorder,
+		Color(255, 255, 255, aScaleA(aHovered ? 64 : 34)));
+
+	const std::string aLabel = std::format("{}x", aSpeed);
+	const int aCx = kSpeedToggleRect.mX + kSpeedToggleRect.mWidth / 2;
+	const int aBaselineY = kSpeedToggleRect.mY + (kSpeedToggleRect.mHeight + Sexy::FONT_PICO129->GetAscent()) / 2 - 1;
+	PvzpDrawString(g, aLabel, aCx, aBaselineY, Sexy::FONT_PICO129, aTextCol, DrawStringJustification::DS_ALIGN_CENTER);
+}
+
+void DrawLadderTargetHighlights(Board* theBoard, Graphics* g)
+{
+	if (!theBoard || !theBoard->mApp || !theBoard->mCursorObject)
+		return;
+	if (theBoard->mCursorObject->mCursorType != CursorType::CURSOR_TYPE_LADDER)
+		return;
+	if (theBoard->mPaused || theBoard->mTimeStopCounter > 0 || theBoard->mApp->mGameScene != GameScenes::SCENE_PLAYING)
+		return;
+
+	GraphicsStateGuard aGuard(*g);
+	const bool aReady = theBoard->mApp->mEasyPlantingCheat ||
+		(theBoard->mLadderCooldownCs <= 0 && theBoard->mSunMoney >= Board::LADDER_TOOL_COST);
+	const float aPulse = 0.5f + 0.5f * std::sin(static_cast<float>(theBoard->mBoardUpdateCounter) * 0.08f);
+	const int aMaxRows = theBoard->StageHas6Rows() ? 6 : 5;
+	const bool aHasPreview = theBoard->mCursorPreview && theBoard->mCursorPreview->mVisible;
+	const int aPreviewX = aHasPreview ? theBoard->mCursorPreview->mGridX : -1;
+	const int aPreviewY = aHasPreview ? theBoard->mCursorPreview->mGridY : -1;
+
+	for (int aRow = 0; aRow < aMaxRows; aRow++)
+	{
+		for (int aCol = 0; aCol < MAX_GRID_SIZE_X; aCol++)
+		{
+			if (aHasPreview && aCol == aPreviewX && aRow == aPreviewY)
+				continue;
+
+			const int aPx = theBoard->GridToPixelX(aCol, aRow);
+			const int aPy = theBoard->GridToPixelY(aCol, aRow);
+			if (theBoard->GetLadderAt(aCol, aRow) != nullptr)
+			{
+				const int aBorderAlpha = 90 + static_cast<int>(aPulse * 55.0f);
+				g->SetColor(Color(255, 118, 96, aBorderAlpha));
+				g->DrawRect(aPx + 6, aPy + 8, 67, 69);
+			}
+			else if (theBoard->CanPlaceLadderAt(aCol, aRow))
+			{
+				const int aBorderAlpha = (aReady ? 95 : 70) + static_cast<int>(aPulse * 60.0f);
+				const int aGhostAlpha = (aReady ? 52 : 34) + static_cast<int>(aPulse * 28.0f);
+				g->SetColor(aReady ? Color(125, 245, 195, aBorderAlpha) : Color(255, 195, 95, aBorderAlpha));
+				g->DrawRect(aPx + 6, aPy + 8, 67, 69);
+
+				g->SetColorizeImages(true);
+				g->SetColor(aReady ? Color(210, 255, 232, aGhostAlpha) : Color(255, 200, 145, aGhostAlpha));
+				PvzpDrawImageScaledF(g, Sexy::IMAGE_REANIM_ZOMBIE_LADDER_5, static_cast<float>(aPx) + 25.0f, static_cast<float>(aPy) - 4.0f, 0.8f, 0.8f);
+				g->SetColorizeImages(false);
+			}
+		}
+	}
+}
+
+bool IsV2FusionCursorType(CursorType theCursorType)
+{
+	return theCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_BANK ||
+		theCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_USABLE_COIN ||
+		theCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_GLOVE;
+}
+
+bool IsV2FusionCatalystSeed(SeedType theSeedType)
+{
+	return theSeedType == SeedType::SEED_ICESHROOM ||
+		theSeedType == SeedType::SEED_KERNELPULT ||
+		theSeedType == SeedType::SEED_MELONPULT ||
+		theSeedType == SeedType::SEED_WINTERMELON ||
+		theSeedType == SeedType::SEED_SUNFLOWER;
+}
+
+SeedType ResolveEffectivePlantSeed(const Plant* thePlant)
+{
+	if (!thePlant)
+		return SeedType::SEED_NONE;
+	return (thePlant->mSeedType == SeedType::SEED_IMITATER && thePlant->mImitaterType != SeedType::SEED_NONE)
+		? thePlant->mImitaterType
+		: thePlant->mSeedType;
+}
+
+void DrawFusionTargetHighlightsAndPreview(Board* theBoard, Graphics* g)
+{
+	if (!theBoard || !theBoard->mApp || !theBoard->mCursorObject)
+		return;
+	if (!theBoard->IsPlantLevelingActive() || theBoard->HasConveyorBeltSeedBank())
+		return;
+	if (theBoard->mPaused || theBoard->mTimeStopCounter > 0)
+		return;
+	if (theBoard->mApp->mGameScene != GameScenes::SCENE_PLAYING || theBoard->mApp->GetDialogCount() > 0)
+		return;
+	if (!IsV2FusionCursorType(theBoard->mCursorObject->mCursorType))
+		return;
+
+	const SeedType aCatalystSeed = theBoard->GetSeedTypeInCursor();
+	if (!IsV2FusionCatalystSeed(aCatalystSeed))
+		return;
+
+	const WidgetManager* aWM = theBoard->mApp->mWidgetManager.get();
+	if (!aWM)
+		return;
+
+	const int aAppMx = aWM->mLastMouseX;
+	const int aAppMy = aWM->mLastMouseY;
+	const int aBoardMx = aAppMx - theBoard->mX;
+	const int aBoardMy = aAppMy - theBoard->mY;
+	const bool aMouseOnUI =
+		(CanShowSpeedToggle(theBoard) && kSpeedToggleRect.Contains(aBoardMx, aBoardMy)) ||
+		(theBoard->mSeedBank && theBoard->mSeedBank->ContainsPoint(aBoardMx, aBoardMy)) ||
+		(theBoard->mShowShovel && theBoard->GetShovelButtonRect().Contains(aBoardMx, aBoardMy)) ||
+		(theBoard->CanShowLadderTool() && theBoard->GetLadderButtonRect().Contains(aBoardMx, aBoardMy));
+
+	const int aHoverCol = aMouseOnUI ? -1 : theBoard->PlantingPixelToGridX(aAppMx, aAppMy, aCatalystSeed);
+	const int aHoverRow = aMouseOnUI ? -1 : theBoard->PlantingPixelToGridY(aAppMx, aAppMy, aCatalystSeed);
+
+	const bool aChargesPacket =
+		(theBoard->mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_BANK &&
+		 !theBoard->HasConveyorBeltSeedBank());
+	const int aPacketCost = aChargesPacket
+		? theBoard->GetCurrentPlantCost(theBoard->mCursorObject->mType, theBoard->mCursorObject->mImitaterType)
+		: 0;
+	const float aPulse = 0.5f + 0.5f * std::sin(static_cast<float>(theBoard->mBoardUpdateCounter) * 0.09f);
+
+	Plant* aHoverHost = nullptr;
+	LevelingSystem::PlantFusionType aHoverResult = LevelingSystem::FUSION_NONE;
+	int aHoverExtraSun = 0;
+
+	GraphicsStateGuard aGuard(*g);
+	for (Plant* aPlant : theBoard->mPlants)
+	{
+		if (!aPlant || aPlant->mDead || aPlant->mSquished || !aPlant->mIsOnBoard)
+			continue;
+		if (aPlant->mOnBungeeState == PlantOnBungeeState::GETTING_GRABBED_BY_BUNGEE)
+			continue;
+		if (aPlant->mSeedType == SeedType::SEED_IMITATER && aPlant->mState == PlantState::STATE_IMITATER_MORPHING)
+			continue;
+
+		const SeedType aHostSeed = ResolveEffectivePlantSeed(aPlant);
+		int aExtraSun = 0;
+		const LevelingSystem::PlantFusionType aResult =
+			LevelingSystem::FindV2FusionMatch(aHostSeed, aPlant->mFusionType, aCatalystSeed, aExtraSun);
+		if (!LevelingSystem::IsV2Fusion(aResult))
+			continue;
+
+		// Ensure we only highlight a normal-slot or pumpkin-slot plant returned by FindV2FusionTargetAt.
+		PlantsOnLawn aPlantsOnLawn;
+		theBoard->GetPlantsOnLawn(aPlant->mPlantCol, aPlant->mRow, &aPlantsOnLawn);
+		if (aPlantsOnLawn.mNormalPlant != aPlant && aPlantsOnLawn.mPumpkinPlant != aPlant)
+			continue;
+
+		if (aPlant->mPlantCol == aHoverCol && aPlant->mRow == aHoverRow)
+		{
+			if (!aHoverHost || aPlantsOnLawn.mNormalPlant == aPlant)
+			{
+				aHoverHost = aPlant;
+				aHoverResult = aResult;
+				aHoverExtraSun = aExtraSun;
+			}
+			continue;
+		}
+
+		const LevelingSystem::V2FusionMeta* aMeta = LevelingSystem::GetV2FusionMeta(aResult);
+		const bool aCanAfford = theBoard->mApp->mEasyPlantingCheat || (theBoard->mSunMoney >= aPacketCost + aExtraSun);
+		Color aBorderCol = aCanAfford
+			? (aMeta ? aMeta->mTintColor : Color(128, 232, 255, 255))
+			: Color(255, 168, 92, 255);
+		aBorderCol.mAlpha = static_cast<int>((aCanAfford ? 88.0f : 72.0f) + aPulse * 52.0f);
+
+		const int aPx = theBoard->GridToPixelX(aPlant->mPlantCol, aPlant->mRow);
+		const int aPy = theBoard->GridToPixelY(aPlant->mPlantCol, aPlant->mRow);
+		g->SetColor(Color(aBorderCol.mRed, aBorderCol.mGreen, aBorderCol.mBlue, 18 + static_cast<int>(aPulse * 14.0f)));
+		g->FillRect(aPx + 6, aPy + 8, 68, 68);
+		g->SetColor(aBorderCol);
+		g->DrawRect(aPx + 6, aPy + 8, 67, 67);
+	}
+
+	if (!aHoverHost || !LevelingSystem::IsV2Fusion(aHoverResult))
+		return;
+
+	const LevelingSystem::V2FusionMeta* aMeta = LevelingSystem::GetV2FusionMeta(aHoverResult);
+	const int aTotalCost = aPacketCost + aHoverExtraSun;
+	const bool aCanAfford = theBoard->mApp->mEasyPlantingCheat || (theBoard->mSunMoney >= aTotalCost);
+	const int aPx = theBoard->GridToPixelX(aHoverHost->mPlantCol, aHoverHost->mRow);
+	const int aPy = theBoard->GridToPixelY(aHoverHost->mPlantCol, aHoverHost->mRow);
+	const SeedType aOffsetSeed = aMeta ? aMeta->mEffectiveBaseSeed : ResolveEffectivePlantSeed(aHoverHost);
+	const float aFootX = static_cast<float>(aPx + 40);
+	const float aFootY = static_cast<float>(aPy + 72) + PlantDrawHeightOffset(theBoard, aHoverHost, aOffsetSeed, aHoverHost->mPlantCol, aHoverHost->mRow);
+
+	Color aAccent = aCanAfford
+		? (aMeta ? aMeta->mTintColor : Color(128, 232, 255, 255))
+		: Color(255, 142, 98, 255);
+	g->SetColor(Color(aAccent.mRed, aAccent.mGreen, aAccent.mBlue, 40));
+	g->FillRect(aPx + 4, aPy + 6, 72, 72);
+	g->SetColor(Color(aAccent.mRed, aAccent.mGreen, aAccent.mBlue, 225));
+	g->DrawRect(aPx + 4, aPy + 6, 71, 71);
+	g->DrawRect(aPx + 5, aPy + 7, 69, 69);
+
+	LevelingVfx::DrawV2FusionSprite(g, aHoverResult, aFootX, aFootY, 1.0f, 0.72f);
+
+	const bool aZh = LevelingSystem::IsChineseLocaleActive();
+	std::string aLabel;
+	if (aMeta)
+	{
+		const char* aName = aZh ? aMeta->mNameZh : aMeta->mNameEn;
+		if (!aCanAfford)
+		{
+			aLabel = aZh
+				? std::format("-> {} (需{}阳光)", aName, aTotalCost)
+				: std::format("-> {} (Need {} Sun)", aName, aTotalCost);
+		}
+		else if (aHoverExtraSun > 0)
+		{
+			aLabel = std::format("-> {} (+{})", aName, aHoverExtraSun);
+		}
+		else
+		{
+			aLabel = std::format("-> {}", aName);
+		}
+	}
+	else
+	{
+		aLabel = LevelingSystem::GetFusionPreviewPrompt(aHoverResult);
+	}
+
+	g->SetFont(Sexy::FONT_PICO129);
+	const int aPadX = 8;
+	const int aPadY = 4;
+	const int aLineH = std::max(13, Sexy::FONT_PICO129->GetAscent() + 2);
+	const int aW = std::clamp(Sexy::FONT_PICO129->StringWidth(aLabel) + aPadX * 2, 92, 260);
+	const int aH = aLineH + aPadY * 2;
+	int aX = aPx + 40 - aW / 2;
+	int aY = aPy - aH - 2;
+	if (aY < 4)
+	{
+		aY = aPy + 78;
+	}
+	aX = std::clamp(aX, 4, BOARD_WIDTH - aW - 4);
+	aY = std::clamp(aY, 4, BOARD_HEIGHT - aH - 4);
+
+	Color aBorder = aAccent;
+	aBorder.mAlpha = 225;
+	LevelingVfx::DrawSoftShadow(g, aX, aY, aW, aH, 5, 92);
+	LevelingVfx::DrawRoundedPanel(
+		g,
+		aX,
+		aY,
+		aW,
+		aH,
+		5,
+		Color(18, 26, 32, 230),
+		Color(10, 14, 20, 238),
+		aBorder,
+		Color(255, 255, 255, 28));
+
+	const int aBaseline = aY + aPadY + Sexy::FONT_PICO129->GetAscent() - 1;
+	PvzpDrawString(
+		g,
+		aLabel,
+		aX + aW / 2,
+		aBaseline,
+		Sexy::FONT_PICO129,
+		aCanAfford ? Color(238, 250, 255, 255) : Color(255, 198, 152, 255),
+		DrawStringJustification::DS_ALIGN_CENTER);
+}
+
+void UpdateFloatingLevelTexts(Board* theBoard)
+{
+	std::erase_if(theBoard->mFloatingLevelTexts, [](LevelingSystem::FloatingLevelText& theEntry) {
+		theEntry.mY += theEntry.mVelY;
+		theEntry.mAge++;
+		return theEntry.mAge >= theEntry.mDuration;
+	});
+}
+
+void DrawFloatingLevelTexts(const Board* theBoard, Graphics* g)
+{
+	if (theBoard->mFloatingLevelTexts.empty())
+		return;
+
+	GraphicsStateGuard aGuard(*g);
+	for (const LevelingSystem::FloatingLevelText& aEntry : theBoard->mFloatingLevelTexts)
+	{
+		if (aEntry.mDuration <= 0 || aEntry.mText.empty())
+			continue;
+
+		const float aT = std::clamp(static_cast<float>(aEntry.mAge) / static_cast<float>(aEntry.mDuration), 0.0f, 1.0f);
+		const float aFade = (aT > 0.65f) ? std::clamp((1.0f - aT) / 0.35f, 0.0f, 1.0f) : 1.0f;
+
+		const int aBaseA = static_cast<int>((aEntry.mColorRgba >> 24) & 0xFFU);
+		const int aR = static_cast<int>((aEntry.mColorRgba >> 16) & 0xFFU);
+		const int aG = static_cast<int>((aEntry.mColorRgba >> 8) & 0xFFU);
+		const int aB = static_cast<int>(aEntry.mColorRgba & 0xFFU);
+		const int aAlpha = std::clamp(static_cast<int>(static_cast<float>(aBaseA) * aFade), 0, 255);
+		if (aAlpha <= 0)
+			continue;
+
+		const int aX = static_cast<int>(aEntry.mX);
+		const int aY = static_cast<int>(aEntry.mY);
+		PvzpDrawString(
+			g,
+			aEntry.mText,
+			aX + 1,
+			aY + 1,
+			Sexy::FONT_PICO129,
+			Color(0, 0, 0, (aAlpha * 3) / 4),
+			DrawStringJustification::DS_ALIGN_CENTER);
+		PvzpDrawString(
+			g,
+			aEntry.mText,
+			aX,
+			aY,
+			Sexy::FONT_PICO129,
+			Color(aR, aG, aB, aAlpha),
+			DrawStringJustification::DS_ALIGN_CENTER);
+	}
+}
+
+std::string BuildPlantLiveStatsLine(const Plant* thePlant, SeedType theUseSeed, int theLevel, LevelingSystem::PlantFusionType theFusion, bool theZh)
+{
+	const int aHp = std::max(0, thePlant->mPlantHealth);
+	const int aMaxHp = std::max(1, thePlant->mPlantMaxHealth);
+	const float aDmgMult = LevelingSystem::GetPlantDamageMultForSeed(theUseSeed, theLevel, theFusion);
+	const float aIntMult = LevelingSystem::GetPlantIntervalMultForSeed(theUseSeed, theLevel, theFusion);
+	const auto aScaleDmg = [aDmgMult](int baseDmg) -> int {
+		return std::max(1, static_cast<int>(std::lround(static_cast<float>(baseDmg) * aDmgMult)));
+	};
+
+	if (const LevelingSystem::V2FusionMeta* aMeta = LevelingSystem::GetV2FusionMeta(theFusion))
+	{
+		const float aSec = std::max(0.10f, static_cast<float>(aMeta->mBaseLaunchRateCs) * aIntMult * 0.01f);
+		switch (theFusion)
+		{
+		case LevelingSystem::PlantFusionType::FUSION_V2_ICE_FUME:
+			return theZh
+				? std::format("血 {}/{} · 伤 {} · 速 {:.2f}s", aHp, aMaxHp, aScaleDmg(aMeta->mPrimaryBaseDmg), aSec)
+				: std::format("HP {}/{} · DMG {} · {:.2f}s", aHp, aMaxHp, aScaleDmg(aMeta->mPrimaryBaseDmg), aSec);
+		case LevelingSystem::PlantFusionType::FUSION_V2_ICE_GLOOM:
+			return theZh
+				? std::format("血 {}/{} · 伤 4×{} · 速 {:.2f}s", aHp, aMaxHp, aScaleDmg(aMeta->mPrimaryBaseDmg), aSec)
+				: std::format("HP {}/{} · DMG 4x{} · {:.2f}s", aHp, aMaxHp, aScaleDmg(aMeta->mPrimaryBaseDmg), aSec);
+		case LevelingSystem::PlantFusionType::FUSION_V2_BUTTER_GLOOM:
+			return theZh
+				? std::format("血 {}/{} · 伤 4×{}+8向 · 速 {:.2f}s", aHp, aMaxHp, aScaleDmg(aMeta->mPrimaryBaseDmg), aSec)
+				: std::format("HP {}/{} · DMG 4x{}+8w · {:.2f}s", aHp, aMaxHp, aScaleDmg(aMeta->mPrimaryBaseDmg), aSec);
+		case LevelingSystem::PlantFusionType::FUSION_V2_CAB_KERNEL:
+			return theZh
+				? std::format("血 {}/{} · 伤 {}+{}/{} · 速 {:.2f}s", aHp, aMaxHp, aScaleDmg(40), aScaleDmg(20), aScaleDmg(40), aSec)
+				: std::format("HP {}/{} · DMG {}+{}/{} · {:.2f}s", aHp, aMaxHp, aScaleDmg(40), aScaleDmg(20), aScaleDmg(40), aSec);
+		case LevelingSystem::PlantFusionType::FUSION_V2_SUPER_PULT:
+		case LevelingSystem::PlantFusionType::FUSION_V2_TRIFROST_PULT:
+			return theZh
+				? std::format("血 {}/{} · 伤 {}→分裂3弹 · 速 {:.2f}s", aHp, aMaxHp, aScaleDmg(aMeta->mPrimaryBaseDmg), aSec)
+				: std::format("HP {}/{} · DMG {}→3-split · {:.2f}s", aHp, aMaxHp, aScaleDmg(aMeta->mPrimaryBaseDmg), aSec);
+		case LevelingSystem::PlantFusionType::FUSION_V2_SUN_PUMPKIN:
+		{
+			const int aRegen = LevelingSystem::GetSunPumpkinPassiveRegenPerSec(theLevel);
+			const int aDropHeal = LevelingSystem::GetSunPumpkinDropSelfHeal(theLevel);
+			return theZh
+				? std::format("血 {}/{} · {}阳光/{:.1f}s · 回{}/s+{}", aHp, aMaxHp, aMeta->mPrimaryBaseDmg, aSec, aRegen, aDropHeal)
+				: std::format("HP {}/{} · {} Sun/{:.1f}s · +{}/s+{}", aHp, aMaxHp, aMeta->mPrimaryBaseDmg, aSec, aRegen, aDropHeal);
+		}
+		default:
+			break;
+		}
+	}
+
+	const LevelingSystem::PlantGrowthRole aRole = LevelingSystem::GetPlantGrowthRole(theUseSeed, theFusion);
+	if (aRole == LevelingSystem::PlantGrowthRole::SUN_PRODUCER)
+	{
+		const int aSunAmt = (theUseSeed == SeedType::SEED_TWINSUNFLOWER) ? 50
+			: ((theUseSeed == SeedType::SEED_SUNSHROOM && thePlant->mState != PlantState::STATE_SUNSHROOM_BIG) ? 15 : 25);
+		const float aSec = std::max(1.0f, static_cast<float>(thePlant->mLaunchRate > 0 ? thePlant->mLaunchRate : 2425) * 0.01f);
+		return theZh
+			? std::format("血 {}/{} · 产光 {}/{:.1f}s", aHp, aMaxHp, aSunAmt, aSec)
+			: std::format("HP {}/{} · Sun {}/{:.1f}s", aHp, aMaxHp, aSunAmt, aSec);
+	}
+	if (aRole == LevelingSystem::PlantGrowthRole::DEFENSIVE_WALL)
+	{
+		if (theUseSeed == SeedType::SEED_GARLIC)
+		{
+			const int aBite = LevelingSystem::GetGarlicBiteDamage(theLevel);
+			return theZh
+				? (aBite > 0 ? std::format("血 {}/{} · 反伤 {}", aHp, aMaxHp, aBite) : std::format("血 {}/{}", aHp, aMaxHp))
+				: (aBite > 0 ? std::format("HP {}/{} · Bite {}", aHp, aMaxHp, aBite) : std::format("HP {}/{}", aHp, aMaxHp));
+		}
+		const int aThorns = LevelingSystem::GetWallThornsDps(theUseSeed, theLevel);
+		const int aRegen = LevelingSystem::GetWallRegenPerSec(theUseSeed, theLevel);
+		if (aRegen > 0)
+			return theZh ? std::format("血 {}/{} · 荆棘{}/s · 回血{}/s", aHp, aMaxHp, aThorns, aRegen)
+				: std::format("HP {}/{} · Thorns {}/s · +{}/s", aHp, aMaxHp, aThorns, aRegen);
+		if (aThorns > 0)
+			return theZh ? std::format("血 {}/{} · 荆棘 {}/s", aHp, aMaxHp, aThorns)
+				: std::format("HP {}/{} · Thorns {}/s", aHp, aMaxHp, aThorns);
+		return theZh ? std::format("血 {}/{}", aHp, aMaxHp) : std::format("HP {}/{}", aHp, aMaxHp);
+	}
+
+	int aShots = 1;
+	int aBaseDmg = 0;
+	switch (theUseSeed)
+	{
+	case SeedType::SEED_PEASHOOTER:
+	case SeedType::SEED_SNOWPEA:
+	case SeedType::SEED_CACTUS:
+	case SeedType::SEED_PUFFSHROOM:
+	case SeedType::SEED_SCAREDYSHROOM:
+	case SeedType::SEED_SEASHROOM:
+	case SeedType::SEED_FUMESHROOM:
+	case SeedType::SEED_LEFTPEATER:
+		aBaseDmg = 20; break;
+	case SeedType::SEED_REPEATER:
+	case SeedType::SEED_CATTAIL:
+		aShots = 2; aBaseDmg = 20; break;
+	case SeedType::SEED_SPLITPEA:
+	case SeedType::SEED_THREEPEATER:
+		aShots = 3; aBaseDmg = 20; break;
+	case SeedType::SEED_GATLINGPEA:
+		aShots = 4; aBaseDmg = 20; break;
+	case SeedType::SEED_STARFRUIT:
+		aShots = 5; aBaseDmg = 20; break;
+	case SeedType::SEED_GLOOMSHROOM:
+		aShots = 4; aBaseDmg = 20; break;
+	case SeedType::SEED_CABBAGEPULT:
+		aBaseDmg = 40; break;
+	case SeedType::SEED_KERNELPULT:
+		aBaseDmg = 20; break;
+	case SeedType::SEED_MELONPULT:
+	case SeedType::SEED_WINTERMELON:
+		aBaseDmg = 80; break;
+	case SeedType::SEED_SPIKEWEED:
+		aBaseDmg = 20; break;
+	case SeedType::SEED_SPIKEROCK:
+		aShots = 2; aBaseDmg = 20; break;
+	case SeedType::SEED_CHOMPER:
+		aBaseDmg = LevelingSystem::GetChomperGargBiteDamage(theLevel); break;
+	case SeedType::SEED_COBCANNON:
+		aBaseDmg = 1800; break;
+	default:
+		break;
+	}
+
+	if (aBaseDmg > 0)
+	{
+		const int aScaled = (theUseSeed == SeedType::SEED_COBCANNON || theUseSeed == SeedType::SEED_CHOMPER)
+			? aBaseDmg
+			: aScaleDmg(aBaseDmg);
+		const int aRateCs = (thePlant->mLaunchRate > 0) ? thePlant->mLaunchRate : 150;
+		const float aSec = std::max(0.10f, static_cast<float>(aRateCs) * 0.01f);
+		if (theUseSeed == SeedType::SEED_KERNELPULT)
+		{
+			return theZh
+				? std::format("血 {}/{} · 伤 {}/{} · 速 {:.2f}s", aHp, aMaxHp, aScaled, aScaleDmg(40), aSec)
+				: std::format("HP {}/{} · DMG {}/{} · {:.2f}s", aHp, aMaxHp, aScaled, aScaleDmg(40), aSec);
+		}
+		if (theUseSeed == SeedType::SEED_CHOMPER)
+		{
+			const float aChewSec = 42.0f * LevelingSystem::GetChomperChewTimeMult(theLevel);
+			return theZh
+				? std::format("血 {}/{} · 啃 {} · 嚼 {:.1f}s", aHp, aMaxHp, aScaled, aChewSec)
+				: std::format("HP {}/{} · Bite {} · Chew {:.1f}s", aHp, aMaxHp, aScaled, aChewSec);
+		}
+		if (theUseSeed == SeedType::SEED_COBCANNON)
+		{
+			return theZh
+				? std::format("血 {}/{} · 炮伤 1800 · 装填 34.7s", aHp, aMaxHp)
+				: std::format("HP {}/{} · Cob 1800 · 34.7s", aHp, aMaxHp);
+		}
+		if (aShots > 1)
+		{
+			return theZh
+				? std::format("血 {}/{} · 伤 {}×{} · 速 {:.2f}s", aHp, aMaxHp, aShots, aScaled, aSec)
+				: std::format("HP {}/{} · DMG {}x{} · {:.2f}s", aHp, aMaxHp, aShots, aScaled, aSec);
+		}
+		return theZh
+			? std::format("血 {}/{} · 伤 {} · 速 {:.2f}s", aHp, aMaxHp, aScaled, aSec)
+			: std::format("HP {}/{} · DMG {} · {:.2f}s", aHp, aMaxHp, aScaled, aSec);
+	}
+
+	return theZh ? std::format("血 {}/{}", aHp, aMaxHp) : std::format("HP {}/{}", aHp, aMaxHp);
+}
+
+void DrawHoverPlantTooltip(Board* theBoard, Graphics* g)
+{
+	if (!theBoard->IsPlantLevelingActive() || !theBoard->ShouldShowCombatStats())
+		return;
+	if (theBoard->mPaused || theBoard->mTimeStopCounter > 0)
+		return;
+	if (!theBoard->mApp || theBoard->mApp->mGameScene != GameScenes::SCENE_PLAYING || theBoard->mApp->GetDialogCount() > 0)
+		return;
+	if (!theBoard->mCursorObject || theBoard->mCursorObject->mCursorType != CursorType::CURSOR_TYPE_NORMAL)
+		return;
+	if (theBoard->mInspectPlantID == PlantID::PLANTID_NULL)
+		return;
+
+	Plant* aPlant = theBoard->mPlants.DataArrayTryToGet(theBoard->mInspectPlantID);
+	if (!aPlant || aPlant->mDead || aPlant->mSquished || !aPlant->mIsOnBoard)
+	{
+		theBoard->mInspectPlantID = PlantID::PLANTID_NULL;
+		return;
+	}
+
+	if (const WidgetManager* aWM = theBoard->mApp->mWidgetManager.get())
+	{
+		const int aMx = aWM->mLastMouseX - theBoard->mX;
+		const int aMy = aWM->mLastMouseY - theBoard->mY;
+		if (theBoard->PixelToGridX(aMx, aMy) != aPlant->mPlantCol ||
+			theBoard->PixelToGridY(aMx, aMy) != aPlant->mRow ||
+			(CanShowSpeedToggle(theBoard) && kSpeedToggleRect.Contains(aMx, aMy)) ||
+			(theBoard->mSeedBank && theBoard->mSeedBank->ContainsPoint(aMx, aMy)) ||
+			(theBoard->mShowShovel && theBoard->GetShovelButtonRect().Contains(aMx, aMy)) ||
+			(theBoard->CanShowLadderTool() && theBoard->GetLadderButtonRect().Contains(aMx, aMy)))
+		{
+			theBoard->mInspectPlantID = PlantID::PLANTID_NULL;
+			return;
+		}
+	}
+
+	const SeedType aUseSeed = ResolveEffectivePlantSeed(aPlant);
+	const int aLevel = std::clamp(aPlant->mPlantLevel, 1, LevelingSystem::MAX_ENTITY_LEVEL);
+	const bool aIsV2Fused = aPlant->IsV2Fused();
+	const LevelingSystem::PlantFusionType aFusionType = aIsV2Fused ? aPlant->mFusionType : LevelingSystem::FUSION_NONE;
+	const LevelingSystem::V2FusionMeta* aFusionMeta = aIsV2Fused ? LevelingSystem::GetV2FusionMeta(aFusionType) : nullptr;
+	const bool aZh = LevelingSystem::IsChineseLocaleActive();
+
+	const std::string aNameStr = aFusionMeta
+		? std::string(aZh ? aFusionMeta->mNameZh : aFusionMeta->mNameEn)
+		: std::string(PvzpStringTranslate(Plant::GetNameString(aPlant->mSeedType, aPlant->mImitaterType)));
+	const std::string aLevelStr = std::format("Lv.{}", aLevel);
+
+	int aXpCur = 0;
+	int aXpNeed = 0;
+	LevelingSystem::GetPlantXpProgress(aPlant->mPlantXp, aXpCur, aXpNeed);
+	const std::string aXpStr = (aXpNeed <= 0) ? "MAX" : std::format("{}/{}", aXpCur, aXpNeed);
+	const float aXpRatio = (aXpNeed <= 0)
+		? 1.0f
+		: std::clamp(static_cast<float>(aXpCur) / static_cast<float>(aXpNeed), 0.0f, 1.0f);
+
+	const std::string aLiveStatsStr = BuildPlantLiveStatsLine(aPlant, aUseSeed, aLevel, aFusionType, aZh);
+	const std::string aPerkStr = LevelingSystem::GetPlantPerkSummary(aUseSeed, aLevel, aFusionType);
+	std::string aDetailStr;
+	if (aFusionMeta)
+	{
+		if (aLevel >= 3)
+		{
+			aDetailStr = LevelingSystem::GetFusionBreakthroughSummary(aFusionType, aLevel);
+		}
+		else
+		{
+			aDetailStr = aZh ? aFusionMeta->mRoleZh : aFusionMeta->mRoleEn;
+		}
+	}
+	else if (aLevel >= 3 && LevelingSystem::CanPlantGainLevelXp(aUseSeed))
+	{
+		if (aLevel >= 5)
+		{
+			aDetailStr = aZh ? "Lv.5 特性已激活" : "Lv.5 Trait Active";
+		}
+		else
+		{
+			aDetailStr = aZh ? "Lv.3 特性已激活" : "Lv.3 Trait Active";
+		}
+	}
+
+	std::string aPumpkinStr;
+	if (aPlant->mSeedType != SeedType::SEED_PUMPKINSHELL)
+	{
+		if (const Plant* aPumpkin = theBoard->GetPumpkinAt(aPlant->mPlantCol, aPlant->mRow))
+		{
+			if (!aPumpkin->mDead && !aPumpkin->mSquished)
+			{
+				const int aPLv = std::clamp(aPumpkin->mPlantLevel, 1, LevelingSystem::MAX_ENTITY_LEVEL);
+				const int aPHp = std::max(0, aPumpkin->mPlantHealth);
+				const int aPMax = std::max(1, aPumpkin->mPlantMaxHealth);
+				if (aPumpkin->mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_SUN_PUMPKIN)
+				{
+					aPumpkinStr = aZh
+						? std::format("外罩阳光南瓜 Lv.{} · 血 {}/{} · 产光+回血", aPLv, aPHp, aPMax)
+						: std::format("Sun Pumpkin Lv.{} · HP {}/{} · Sun+Heal", aPLv, aPHp, aPMax);
+				}
+				else
+				{
+					aPumpkinStr = aZh
+						? std::format("外罩南瓜 Lv.{} · 血 {}/{}", aPLv, aPHp, aPMax)
+						: std::format("Pumpkin Lv.{} · HP {}/{}", aPLv, aPHp, aPMax);
+				}
+			}
+		}
+	}
+
+	GraphicsStateGuard aGuard(*g);
+	g->SetFont(Sexy::FONT_PICO129);
+	const int aTitleW = Sexy::FONT_PICO129->StringWidth(aNameStr) + 12 + Sexy::FONT_PICO129->StringWidth(aLevelStr);
+	const int aXpLabelW = Sexy::FONT_PICO129->StringWidth(aXpStr);
+	const int aBarRowW = 64 + 6 + aXpLabelW;
+	const int aLiveStatsW = Sexy::FONT_PICO129->StringWidth(aLiveStatsStr);
+	const int aPerkW = Sexy::FONT_PICO129->StringWidth(aPerkStr);
+	const int aDetailW = aDetailStr.empty() ? 0 : Sexy::FONT_PICO129->StringWidth(aDetailStr);
+	const int aPumpkinW = aPumpkinStr.empty() ? 0 : Sexy::FONT_PICO129->StringWidth(aPumpkinStr);
+	const int aInnerW = std::max({ aTitleW, aBarRowW, aLiveStatsW, aPerkW, aDetailW, aPumpkinW });
+
+	const int aPadX = 8;
+	const int aPadY = 5;
+	const int aLineH = std::max(13, Sexy::FONT_PICO129->GetAscent() + 3);
+	const int aBarH = 6;
+	const int aW = std::clamp(aInnerW + aPadX * 2, 136, 336);
+	const int aH = aPadY + aLineH + 3 + aBarH + 4 + aLineH + 2 + aLineH
+		+ (aDetailStr.empty() ? 0 : (2 + aLineH))
+		+ (aPumpkinStr.empty() ? 0 : (2 + aLineH))
+		+ aPadY;
+
+	int aX = aPlant->mX + 40 - aW / 2;
+	int aY = aPlant->mY - aH - 6;
+	if (aY < 4)
+	{
+		aY = aPlant->mY + 76;
+	}
+	aX = std::clamp(aX, 4, BOARD_WIDTH - aW - 4);
+	aY = std::clamp(aY, 4, BOARD_HEIGHT - aH - 4);
+
+	Color aBorder = aFusionMeta ? aFusionMeta->mTintColor : LevelingSystem::GetLevelBadgeBorderColor(aLevel, false);
+	aBorder.mAlpha = aFusionMeta ? 225 : 205;
+	const Color aBadgeCol = LevelingSystem::GetLevelBadgeColor(aLevel, false);
+
+	LevelingVfx::DrawSoftShadow(g, aX, aY, aW, aH, 6, 90);
+	LevelingVfx::DrawRoundedPanel(
+		g,
+		aX,
+		aY,
+		aW,
+		aH,
+		6,
+		Color(22, 28, 24, 224),
+		Color(12, 16, 14, 234),
+		aBorder,
+		Color(255, 255, 255, 26));
+
+	const int aTitleBaseline = aY + aPadY + Sexy::FONT_PICO129->GetAscent();
+	PvzpDrawString(g, aNameStr, aX + aPadX, aTitleBaseline, Sexy::FONT_PICO129, aFusionMeta ? Color(230, 250, 255, 255) : Color(246, 248, 240, 250), DrawStringJustification::DS_ALIGN_LEFT);
+	PvzpDrawString(g, aLevelStr, aX + aW - aPadX, aTitleBaseline, Sexy::FONT_PICO129, aBadgeCol, DrawStringJustification::DS_ALIGN_RIGHT);
+
+	const int aBarY = aY + aPadY + aLineH + 3;
+	const int aBarW = std::max(40, aW - aPadX * 2 - aXpLabelW - 6);
+	LevelingVfx::DrawGlossyBar(
+		g,
+		aX + aPadX,
+		aBarY,
+		aBarW,
+		aBarH,
+		aXpRatio,
+		Color(10, 14, 12, 210),
+		(aXpNeed <= 0) ? Color(255, 228, 120, 255) : Color(110, 238, 150, 255),
+		(aXpNeed <= 0) ? Color(214, 158, 42, 255) : Color(42, 164, 90, 255),
+		-1.0f);
+
+	const int aXpBaseline = aBarY + aBarH / 2 + Sexy::FONT_PICO129->GetAscent() / 2 - 1;
+	PvzpDrawString(
+		g,
+		aXpStr,
+		aX + aW - aPadX,
+		aXpBaseline,
+		Sexy::FONT_PICO129,
+		(aXpNeed <= 0) ? Color(255, 230, 132, 250) : Color(202, 226, 210, 240),
+		DrawStringJustification::DS_ALIGN_RIGHT);
+
+	const int aLiveStatsBaseline = aBarY + aBarH + 4 + Sexy::FONT_PICO129->GetAscent();
+	PvzpDrawString(g, aLiveStatsStr, aX + aPadX, aLiveStatsBaseline, Sexy::FONT_PICO129, Color(252, 246, 206, 255), DrawStringJustification::DS_ALIGN_LEFT);
+
+	const int aPerkBaseline = aLiveStatsBaseline + aLineH + 2;
+	PvzpDrawString(g, aPerkStr, aX + aPadX, aPerkBaseline, Sexy::FONT_PICO129, Color(196, 224, 204, 242), DrawStringJustification::DS_ALIGN_LEFT);
+
+	int aNextBaseline = aPerkBaseline;
+	if (!aDetailStr.empty())
+	{
+		aNextBaseline += aLineH + 2;
+		const Color aDetailCol = (aLevel >= 3) ? Color(255, 224, 142, 248) : Color(176, 224, 245, 242);
+		PvzpDrawString(g, aDetailStr, aX + aPadX, aNextBaseline, Sexy::FONT_PICO129, aDetailCol, DrawStringJustification::DS_ALIGN_LEFT);
+	}
+	if (!aPumpkinStr.empty())
+	{
+		aNextBaseline += aLineH + 2;
+		PvzpDrawString(g, aPumpkinStr, aX + aPadX, aNextBaseline, Sexy::FONT_PICO129, Color(255, 198, 122, 248), DrawStringJustification::DS_ALIGN_LEFT);
+	}
+}
+
+void DrawHoverZombieTooltip(Board* theBoard, Graphics* g)
+{
+	if (!theBoard || !theBoard->mApp || !theBoard->ShouldShowCombatStats())
+		return;
+	if (!theBoard->IsLevelSystemActive() ||
+		!LevelingSystem::IsPlantLevelingAllowedInStage(theBoard->mApp->mGameMode, theBoard->mLevel) ||
+		theBoard->HasConveyorBeltSeedBank())
+		return;
+	if (theBoard->mPaused || theBoard->mTimeStopCounter > 0)
+		return;
+	if (theBoard->mApp->mGameScene != GameScenes::SCENE_PLAYING || theBoard->mApp->GetDialogCount() > 0)
+		return;
+	if (!theBoard->mCursorObject || theBoard->mCursorObject->mCursorType != CursorType::CURSOR_TYPE_NORMAL)
+		return;
+	if (theBoard->mInspectPlantID != PlantID::PLANTID_NULL)
+		return;
+
+	const WidgetManager* aWM = theBoard->mApp->mWidgetManager.get();
+	if (!aWM)
+		return;
+
+	const int aMx = aWM->mLastMouseX - theBoard->mX;
+	const int aMy = aWM->mLastMouseY - theBoard->mY;
+	if ((CanShowSpeedToggle(theBoard) && kSpeedToggleRect.Contains(aMx, aMy)) ||
+		(theBoard->mMenuButton && theBoard->mMenuButton->IsMouseOver()) ||
+		(theBoard->mSeedBank && theBoard->mSeedBank->ContainsPoint(aMx, aMy)) ||
+		(theBoard->mShowShovel && theBoard->GetShovelButtonRect().Contains(aMx, aMy)) ||
+		(theBoard->CanShowLadderTool() && theBoard->GetLadderButtonRect().Contains(aMx, aMy)))
+		return;
+
+	Zombie* aZombie = theBoard->ZombieHitTest(aMx, aMy);
+	if (!aZombie || aZombie->mDead || aZombie->IsDeadOrDying() ||
+		aZombie->mZombieType == ZombieType::ZOMBIE_BOSS)
+		return;
+
+	const int aLevel = std::clamp(static_cast<int>(aZombie->mZombieLevel), 1, LevelingSystem::MAX_ENTITY_LEVEL);
+	const bool aZh = LevelingSystem::IsChineseLocaleActive();
+	const std::string aNameStr(PvzpStringTranslate(std::format("[{}]", GetZombieDefinition(aZombie->mZombieType).mZombieName)));
+	const std::string aLevelStr = std::format("Lv.{}", aLevel);
+
+	const int aBodyHp = std::max(0, aZombie->mBodyHealth);
+	const int aBodyMax = std::max(1, aZombie->mBodyMaxHealth);
+	const int aArmorHp = std::max(0, aZombie->mHelmHealth) + std::max(0, aZombie->mShieldHealth);
+	const int aArmorMax = std::max(0, aZombie->mHelmMaxHealth) + std::max(0, aZombie->mShieldMaxHealth);
+	const int aChewDps = std::max(1, static_cast<int>(std::lround(100.0f * LevelingSystem::GetZombieBiteDamageMult(aLevel))));
+	const int aSpdPct = static_cast<int>(std::lround((LevelingSystem::GetZombieSpeedMult(aLevel) - 1.0f) * 100.0f));
+
+	std::string aLiveStr;
+	if (aArmorMax > 0)
+	{
+		aLiveStr = aZh
+			? std::format("体 {}/{} · 护 {}/{} · 咬 {}/s", aBodyHp, aBodyMax, aArmorHp, aArmorMax, aChewDps)
+			: std::format("HP {}/{} · Arm {}/{} · Chew {}/s", aBodyHp, aBodyMax, aArmorHp, aArmorMax, aChewDps);
+	}
+	else
+	{
+		aLiveStr = aZh
+			? std::format("体 {}/{} · 咬 {}/s · 速+{}%", aBodyHp, aBodyMax, aChewDps, aSpdPct)
+			: std::format("HP {}/{} · Chew {}/s · Spd+{}%", aBodyHp, aBodyMax, aChewDps, aSpdPct);
+	}
+
+	const std::string aTraitStr = (aLevel >= 3)
+		? std::format("Lv.{}: {}", (aLevel >= 5 ? 5 : 3), LevelingSystem::GetZombieTraitSummary(aZombie->mZombieType, aLevel, aZh))
+		: std::string();
+
+	GraphicsStateGuard aGuard(*g);
+	g->SetFont(Sexy::FONT_PICO129);
+	const int aTitleW = Sexy::FONT_PICO129->StringWidth(aNameStr) + 12 + Sexy::FONT_PICO129->StringWidth(aLevelStr);
+	const int aLiveW = Sexy::FONT_PICO129->StringWidth(aLiveStr);
+	const int aTraitW = aTraitStr.empty() ? 0 : Sexy::FONT_PICO129->StringWidth(aTraitStr);
+	const int aInnerW = std::max({ aTitleW, aLiveW, aTraitW });
+
+	const int aPadX = 8;
+	const int aPadY = 4;
+	const int aLineH = std::max(13, Sexy::FONT_PICO129->GetAscent() + 2);
+	const int aW = std::clamp(aInnerW + aPadX * 2, 132, 320);
+	const int aH = aPadY + aLineH + 2 + aLineH + (aTraitStr.empty() ? 0 : (2 + aLineH)) + aPadY;
+
+	const Rect aZRect = aZombie->GetZombieRect();
+	int aX = aZRect.mX + aZRect.mWidth / 2 - aW / 2;
+	int aY = aZRect.mY - aH - 12;
+	if (aY < 4)
+	{
+		aY = aZRect.mY + aZRect.mHeight + 4;
+	}
+	aX = std::clamp(aX, 4, BOARD_WIDTH - aW - 4);
+	aY = std::clamp(aY, 4, BOARD_HEIGHT - aH - 4);
+
+	Color aBorder = LevelingSystem::GetLevelBadgeBorderColor(aLevel, true);
+	aBorder.mAlpha = 215;
+	const Color aBadgeCol = LevelingSystem::GetLevelBadgeColor(aLevel, true);
+
+	LevelingVfx::DrawSoftShadow(g, aX, aY, aW, aH, 5, 90);
+	LevelingVfx::DrawRoundedPanel(
+		g,
+		aX,
+		aY,
+		aW,
+		aH,
+		5,
+		Color(36, 20, 26, 224),
+		Color(18, 10, 14, 236),
+		aBorder,
+		Color(255, 255, 255, 22));
+
+	const int aNameBaseline = aY + aPadY + Sexy::FONT_PICO129->GetAscent();
+	PvzpDrawString(g, aNameStr, aX + aPadX, aNameBaseline, Sexy::FONT_PICO129, Color(255, 238, 240, 250), DrawStringJustification::DS_ALIGN_LEFT);
+	PvzpDrawString(g, aLevelStr, aX + aW - aPadX, aNameBaseline, Sexy::FONT_PICO129, aBadgeCol, DrawStringJustification::DS_ALIGN_RIGHT);
+
+	const int aStatBaseline = aNameBaseline + aLineH + 2;
+	PvzpDrawString(g, aLiveStr, aX + aPadX, aStatBaseline, Sexy::FONT_PICO129, Color(252, 236, 208, 250), DrawStringJustification::DS_ALIGN_LEFT);
+
+	if (!aTraitStr.empty())
+	{
+		const int aTraitBaseline = aStatBaseline + aLineH + 2;
+		PvzpDrawString(g, aTraitStr, aX + aPadX, aTraitBaseline, Sexy::FONT_PICO129, Color(255, 198, 142, 248), DrawStringJustification::DS_ALIGN_LEFT);
+	}
+}
+
+} // namespace
 
 Board::Board(LawnApp* theApp)
 {
@@ -181,6 +1067,10 @@ Board::Board(LawnApp* theApp)
 	mDiamondsCollected = 0;
 	mPottedPlantsCollected = 0;
 	mChocolateCollected = 0;
+	mLevelSystemEnabled = (mApp && mApp->mPlayerInfo) ? mApp->mPlayerInfo->mLevelSystemEnabled : true;
+	mFloatingLevelTexts.clear();
+	mInspectPlantID = PlantID::PLANTID_NULL;
+	mLevelVfx.Clear();
 	for (int y = 0; y < MAX_GRID_SIZE_Y; y++)
 	{
 		for (int x = 0; x < 12; x++)
@@ -199,6 +1089,7 @@ Board::Board(LawnApp* theApp)
 	mDaisyMode = mApp->mDaisyMode;
 	mSukhbirMode = mApp->mSukhbirMode;
 	mShowShovel = false;
+	mLadderCooldownCs = 0;
 	mToolTip = std::make_unique<ToolTipWidget>();
 	mAdvice = std::make_unique<MessageWidget>(mApp);
 	mBackground = BackgroundType::BACKGROUND_1_DAY;
@@ -271,6 +1162,9 @@ void Board::DisposeBoard()
 	mApp->mZenGarden->mBoard = nullptr;
 	mApp->CrazyDaveDie();
 	mApp->mEffectSystem->EffectSystemFreeAll();
+	mFloatingLevelTexts.clear();
+	mInspectPlantID = PlantID::PLANTID_NULL;
+	mLevelVfx.Clear();
 
 	// A replacement board may reuse these groups before this widget is destroyed.
 	mResourceGroups.Release();
@@ -1311,6 +2205,178 @@ Rect Board::GetShovelButtonRect()
 	return aRect;
 }
 
+bool Board::CanShowLadderTool() const
+{
+	if (!mShowShovel || !mApp || !mSeedBank)
+		return false;
+	if (mApp->mGameScene != GameScenes::SCENE_PLAYING)
+		return false;
+	if (!LevelingSystem::IsPlantLevelingAllowedInGameMode(mApp->mGameMode))
+		return false;
+	if (mApp->IsScaryPotterLevel() ||
+		mApp->IsIZombieLevel() ||
+		mApp->IsSlotMachineLevel() ||
+		mApp->IsWhackAZombieLevel() ||
+		mApp->IsWallnutBowlingLevel() ||
+		mApp->IsShovelLevel() ||
+		mApp->IsSquirrelLevel())
+	{
+		return false;
+	}
+	if (const_cast<Board*>(this)->HasConveyorBeltSeedBank())
+		return false;
+	return true;
+}
+
+Rect Board::GetLadderButtonRect()
+{
+	const Rect aShovelRect = GetShovelButtonRect();
+	const int aSlotW = std::max(56, Sexy::IMAGE_SHOVELBANK->GetWidth());
+	const int aSlotH = std::max(56, Sexy::IMAGE_SHOVELBANK->GetHeight());
+	const int aBesideX = aShovelRect.mX + aShovelRect.mWidth + 2;
+	// Menu button is Rect(681, -10, 117, 46) and speed pill is Rect(681, 38, 36, 18).
+	if (aBesideX + aSlotW <= 679)
+	{
+		return Rect(aBesideX, aShovelRect.mY, aSlotW, aSlotH);
+	}
+	// For 9-10 slot SeedBanks, dock cleanly to the right of the speed pill and below Menu.
+	const int aFallbackX = 723;
+	const int aFallbackY = 38;
+	const int aFallbackW = std::min(aSlotW, BOARD_WIDTH - 4 - aFallbackX);
+	return Rect(aFallbackX, aFallbackY, aFallbackW, 56);
+}
+
+bool Board::CanPlaceLadderAt(int theGridX, int theGridY)
+{
+	const int aMaxRows = StageHas6Rows() ? 6 : 5;
+	if (theGridX < 0 || theGridX >= MAX_GRID_SIZE_X || theGridY < 0 || theGridY >= aMaxRows)
+		return false;
+	if (GetLadderAt(theGridX, theGridY) != nullptr)
+		return false;
+
+	PlantsOnLawn aPlantsOnLawn;
+	GetPlantsOnLawn(theGridX, theGridY, &aPlantsOnLawn);
+	auto aIsLadderTarget = [](const Plant* thePlant) -> bool {
+		if (!thePlant || thePlant->mDead || thePlant->mSquished)
+			return false;
+		SeedType aSeed = thePlant->mSeedType;
+		if (aSeed == SeedType::SEED_IMITATER && thePlant->mImitaterType != SeedType::SEED_NONE)
+		{
+			aSeed = thePlant->mImitaterType;
+		}
+		return aSeed == SeedType::SEED_WALLNUT ||
+			aSeed == SeedType::SEED_TALLNUT ||
+			aSeed == SeedType::SEED_PUMPKINSHELL;
+	};
+	return aIsLadderTarget(aPlantsOnLawn.mPumpkinPlant) || aIsLadderTarget(aPlantsOnLawn.mNormalPlant);
+}
+
+bool Board::HasAnyLadderOnBoard() const
+{
+	for (const GridItem* aGridItem : mGridItems)
+	{
+		if (!aGridItem->mDead && aGridItem->mGridItemType == GridItemType::GRIDITEM_LADDER)
+			return true;
+	}
+	return false;
+}
+
+void Board::DrawLadderTool(Graphics* g)
+{
+	if (!CanShowLadderTool())
+		return;
+
+	GraphicsStateGuard aGuard(*g);
+	const Rect aRect = GetLadderButtonRect();
+	const int aBankW = Sexy::IMAGE_SHOVELBANK->GetWidth();
+	const int aBankH = Sexy::IMAGE_SHOVELBANK->GetHeight();
+	if (aRect.mWidth == aBankW && aRect.mHeight == aBankH)
+	{
+		g->DrawImage(Sexy::IMAGE_SHOVELBANK, aRect.mX, aRect.mY);
+	}
+	else
+	{
+		g->DrawImage(Sexy::IMAGE_SHOVELBANK, aRect, Rect(0, 0, aBankW, aBankH));
+	}
+
+	const bool aHolding = mCursorObject && mCursorObject->mCursorType == CursorType::CURSOR_TYPE_LADDER;
+	const bool aFree = mApp->mEasyPlantingCheat;
+	const bool aOnCooldown = !aFree && mLadderCooldownCs > 0;
+	const bool aCanAfford = aFree || mSunMoney >= LADDER_TOOL_COST;
+	const bool aReady = !aOnCooldown && aCanAfford;
+	const bool aInteractive = CanInteractWithBoardButtons() && !mPaused;
+	const WidgetManager* aWM = mApp->mWidgetManager.get();
+	const bool aHovered = aInteractive && aWM != nullptr && aRect.Contains(aWM->mLastMouseX - mX, aWM->mLastMouseY - mY);
+
+	if (aHolding || aHovered)
+	{
+		g->SetColor(aHolding ? Color(145, 250, 210, 225) : Color(255, 245, 200, 185));
+		g->DrawRect(aRect.mX + 2, aRect.mY + 2, aRect.mWidth - 5, aRect.mHeight - 5);
+	}
+
+	if (Sexy::IMAGE_REANIM_ZOMBIE_LADDER_5)
+	{
+		const float aImgW = static_cast<float>(Sexy::IMAGE_REANIM_ZOMBIE_LADDER_5->GetWidth());
+		const float aImgH = static_cast<float>(Sexy::IMAGE_REANIM_ZOMBIE_LADDER_5->GetHeight());
+		const float aMaxW = static_cast<float>(aRect.mWidth - 16);
+		const float aMaxH = static_cast<float>(aRect.mHeight - 18);
+		const float aScale = (aImgW > 0.0f && aImgH > 0.0f) ? std::min(aMaxW / aImgW, aMaxH / aImgH) : 1.0f;
+		const float aDrawX = static_cast<float>(aRect.mX) + (static_cast<float>(aRect.mWidth) - aImgW * aScale) * 0.5f;
+		const float aDrawY = static_cast<float>(aRect.mY) + (static_cast<float>(aRect.mHeight - 12) - aImgH * aScale) * 0.5f + 1.0f;
+
+		g->SetColorizeImages(true);
+		if (aHolding)
+		{
+			g->SetColor(Color(255, 255, 255, 78));
+		}
+		else if (aReady)
+		{
+			g->SetColor(Color(255, 255, 255, 255));
+		}
+		else
+		{
+			g->SetColor(Color(165, 170, 180, 210));
+		}
+		PvzpDrawImageScaledF(g, Sexy::IMAGE_REANIM_ZOMBIE_LADDER_5, aDrawX, aDrawY, aScale, aScale);
+		g->SetColorizeImages(false);
+	}
+
+	if (aOnCooldown)
+	{
+		const float aRatio = std::clamp(static_cast<float>(mLadderCooldownCs) / static_cast<float>(LADDER_TOOL_COOLDOWN_CS), 0.0f, 1.0f);
+		const int aMaxCurtainH = aRect.mHeight - 6;
+		const int aCurtainH = std::clamp(static_cast<int>(aMaxCurtainH * aRatio), 0, aMaxCurtainH);
+		g->SetColor(Color(0, 0, 0, 148));
+		g->FillRect(aRect.mX + 3, aRect.mY + 3, aRect.mWidth - 6, aCurtainH);
+
+		const int aSec = (mLadderCooldownCs + 99) / 100;
+		const int aCdBaseline = aRect.mY + (aRect.mHeight + Sexy::FONT_PICO129->GetAscent()) / 2 - 4;
+		PvzpDrawString(g, std::format("{}s", aSec), aRect.mX + aRect.mWidth / 2, aCdBaseline, Sexy::FONT_PICO129, Color(255, 240, 176, 255), DrawStringJustification::DS_ALIGN_CENTER);
+	}
+
+	// Subtle hotkey badge [T]
+	const int aKeyX = aRect.mX + 4;
+	const int aKeyY = aRect.mY + 4;
+	g->SetColor(Color(18, 22, 20, 185));
+	g->FillRect(aKeyX, aKeyY, 14, 12);
+	g->SetColor(Color(180, 196, 185, 175));
+	g->DrawRect(aKeyX, aKeyY, 13, 11);
+	PvzpDrawString(g, "T", aKeyX + 7, aKeyY + Sexy::FONT_PICO129->GetAscent(), Sexy::FONT_PICO129, Color(240, 246, 234, 245), DrawStringJustification::DS_ALIGN_CENTER);
+
+	// Sun cost badge
+	const std::string aCostStr = aFree ? "0" : std::format("{}", LADDER_TOOL_COST);
+	const int aCostW = 28;
+	const int aCostH = 12;
+	const int aCostX = aRect.mX + (aRect.mWidth - aCostW) / 2;
+	const int aCostY = aRect.mY + aRect.mHeight - aCostH - 3;
+	g->SetColor(Color(20, 16, 12, 190));
+	g->FillRect(aCostX, aCostY, aCostW, aCostH);
+	g->SetColor(aCanAfford ? Color(210, 180, 110, 175) : Color(220, 95, 85, 200));
+	g->DrawRect(aCostX, aCostY, aCostW - 1, aCostH - 1);
+	const Color aCostCol = aFree ? Color(150, 255, 190, 255) : (aCanAfford ? Color(255, 238, 160, 255) : Color(255, 112, 96, 255));
+	PvzpDrawString(g, aCostStr, aCostX + aCostW / 2, aCostY + Sexy::FONT_PICO129->GetAscent(), Sexy::FONT_PICO129, aCostCol, DrawStringJustification::DS_ALIGN_CENTER);
+}
+
 void Board::GetZenButtonRect(GameObjectType theObjectType, Rect& theRect)
 {
 	// theRect must be pre-initialized with the shovel button rect; this function only adjusts its X
@@ -1350,6 +2416,7 @@ void Board::InitLevel()
 {
 	mMainCounter = 0;
 	mBoardUpdateCounter = 0;
+	mLadderCooldownCs = 0;
 	mEnableGraveStones = false;
 	mSodPosition = 0;
 	mPrevBoardResult = mApp->mBoardResult;
@@ -2131,6 +3198,17 @@ Plant* Board::AddPlant(int theGridX, int theGridY, SeedType theSeedType, SeedTyp
 		mMushroomsUsed = true;
 	}
 
+	if (aPlant != nullptr && mApp->mGameScene == GameScenes::SCENE_PLAYING && IsPlantLevelingActive())
+	{
+		const SeedType aEffectiveSeedType = (theSeedType == SeedType::SEED_IMITATER && theImitaterType != SeedType::SEED_NONE)
+			? theImitaterType
+			: theSeedType;
+		if (LevelingSystem::GetInstantAllyXpBurst(aEffectiveSeedType) > 0)
+		{
+			GrantInstantAllyXpBurst(aPlant->mX + 40, aPlant->mY + 40, theSeedType, theImitaterType);
+		}
+	}
+
 	return aPlant;
 }
 
@@ -2648,11 +3726,37 @@ Zombie* Board::AddZombieInRow(ZombieType theZombieType, int theRow, int theFromW
 	bool aVariant = !Rand(5);
 	Zombie* aZombie = mZombies.DataArrayAlloc();
 	aZombie->ZombieInitialize(theRow, theZombieType, aVariant, nullptr, theFromWave);
+
+	uint8_t aZLevel = 1U;
+	if (IsLevelSystemActive() &&
+		LevelingSystem::IsPlantLevelingAllowedInStage(mApp->mGameMode, mLevel) &&
+		!HasConveyorBeltSeedBank() &&
+		theFromWave >= 0 &&
+		theZombieType != ZombieType::ZOMBIE_BOSS)
+	{
+		const int aComputedLv = LevelingSystem::ComputeZombieSpawnLevel(
+			mApp->mGameMode,
+			mLevel,
+			mCurrentWave,
+			mNumWaves,
+			GetSurvivalFlagsCompleted());
+		aZLevel = static_cast<uint8_t>(std::clamp(aComputedLv, 1, LevelingSystem::MAX_ENTITY_LEVEL));
+		if (aZLevel > 1U)
+		{
+			aZombie->ApplyZombieLevel(aZLevel);
+		}
+	}
+
 	if (theZombieType == ZombieType::ZOMBIE_BOBSLED && aZombie->IsOnBoard())
 	{
 		for (int _i = 0; _i < 3; _i++)
 		{
-			mZombies.DataArrayAlloc()->ZombieInitialize(theRow, ZombieType::ZOMBIE_BOBSLED, false, aZombie, theFromWave);
+			Zombie* aFollower = mZombies.DataArrayAlloc();
+			aFollower->ZombieInitialize(theRow, ZombieType::ZOMBIE_BOBSLED, false, aZombie, theFromWave);
+			if (aZLevel > 1U)
+			{
+				aFollower->ApplyZombieLevel(aZLevel);
+			}
 		}
 	}
 	return aZombie;
@@ -2822,7 +3926,13 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 	{
 		if (!aNormalPlant || aNormalPlant->mSeedType != SeedType::SEED_CATTAIL || theSeedType != SeedType::SEED_PUMPKINSHELL)
 		{
-			return PlantingReason::PLANTING_NOT_ON_WATER;
+			LevelingSystem::PlantFusionType aResultFusion = LevelingSystem::FUSION_NONE;
+			int aExtraSunCost = 0;
+			if (!(!aUnderPlant && aNormalPlant && ResolveEffectivePlantSeed(aNormalPlant) == SeedType::SEED_CATTAIL &&
+				FindV2FusionTargetAt(theGridX, theGridY, theSeedType, aResultFusion, aExtraSunCost) != nullptr))
+			{
+				return PlantingReason::PLANTING_NOT_ON_WATER;
+			}
 		}
 	}
 	if (theSeedType == SeedType::SEED_FLOWERPOT)
@@ -2886,6 +3996,12 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 
 	if (aNormalPlant)
 	{
+		LevelingSystem::PlantFusionType aResultFusion = LevelingSystem::FUSION_NONE;
+		int aExtraSunCost = 0;
+		if (FindV2FusionTargetAt(theGridX, theGridY, theSeedType, aResultFusion, aExtraSunCost) != nullptr)
+		{
+			return PlantingReason::PLANTING_OK;
+		}
 		if (aNormalPlant->IsUpgradableTo(theSeedType) && aNormalPlant->mOnBungeeState != PlantOnBungeeState::GETTING_GRABBED_BY_BUNGEE)
 		{
 			return PlantingReason::PLANTING_OK;
@@ -2956,6 +4072,7 @@ void Board::UpdateCursor(const HitResult* theHitResult)
 	case GameObjectType::OBJECT_TYPE_MENU_BUTTON:
 	case GameObjectType::OBJECT_TYPE_STORE_BUTTON:
 	case GameObjectType::OBJECT_TYPE_SHOVEL:
+	case GameObjectType::OBJECT_TYPE_LADDER:
 	case GameObjectType::OBJECT_TYPE_WATERING_CAN:
 	case GameObjectType::OBJECT_TYPE_FERTILIZER:
 	case GameObjectType::OBJECT_TYPE_BUG_SPRAY:
@@ -3030,6 +4147,28 @@ void Board::MouseMove(int x, int y)
 {
 	Widget::MouseMove(x, y);
 	mChallenge->MouseMove(x, y);
+
+	mInspectPlantID = PlantID::PLANTID_NULL;
+	if (!IsPlantLevelingActive() || !ShouldShowCombatStats())
+		return;
+	if (mPaused || mTimeStopCounter > 0 || !mApp || mApp->mGameScene != GameScenes::SCENE_PLAYING || mApp->GetDialogCount() > 0)
+		return;
+	if (!mCursorObject || mCursorObject->mCursorType != CursorType::CURSOR_TYPE_NORMAL)
+		return;
+	if ((CanShowSpeedToggle(this) && kSpeedToggleRect.Contains(x, y)) ||
+		(mMenuButton && mMenuButton->IsMouseOver()) ||
+		(mSeedBank && mSeedBank->ContainsPoint(x, y)) ||
+		(mShowShovel && GetShovelButtonRect().Contains(x, y)) ||
+		(CanShowLadderTool() && GetLadderButtonRect().Contains(x, y)))
+		return;
+
+	const int aGridX = PixelToGridX(x, y);
+	const int aGridY = PixelToGridY(x, y);
+	Plant* aPlant = GetTopPlantAt(aGridX, aGridY, PlantPriority::TOPPLANT_ANY);
+	if (aPlant && !aPlant->mDead && !aPlant->mSquished && aPlant->mIsOnBoard)
+	{
+		mInspectPlantID = static_cast<PlantID>(mPlants.DataArrayGetID(aPlant));
+	}
 }
 
 void Board::MouseDrag(int x, int y)
@@ -3168,6 +4307,38 @@ void Board::UpdateMousePosition()
 		}
 	}
 
+	if (mCursorObject->mCursorType == CursorType::CURSOR_TYPE_LADDER)
+	{
+		const int aGridX = PixelToGridX(aMouseX, aMouseY);
+		const int aGridY = PixelToGridY(aMouseX, aMouseY);
+		if (CanPlaceLadderAt(aGridX, aGridY))
+		{
+			PlantsOnLawn aPlantsOnLawn;
+			GetPlantsOnLawn(aGridX, aGridY, &aPlantsOnLawn);
+			auto aIsLadderTarget = [](const Plant* thePlant) -> bool {
+				if (!thePlant || thePlant->mDead || thePlant->mSquished)
+					return false;
+				SeedType aSeed = thePlant->mSeedType;
+				if (aSeed == SeedType::SEED_IMITATER && thePlant->mImitaterType != SeedType::SEED_NONE)
+				{
+					aSeed = thePlant->mImitaterType;
+				}
+				return aSeed == SeedType::SEED_WALLNUT ||
+					aSeed == SeedType::SEED_TALLNUT ||
+					aSeed == SeedType::SEED_PUMPKINSHELL;
+			};
+			if (aIsLadderTarget(aPlantsOnLawn.mPumpkinPlant))
+			{
+				aPlantsOnLawn.mPumpkinPlant->mHighlighted = true;
+			}
+			else if (aIsLadderTarget(aPlantsOnLawn.mNormalPlant))
+			{
+				aPlantsOnLawn.mNormalPlant->mHighlighted = true;
+			}
+		}
+		return;
+	}
+
 	if (mCursorObject->mCursorType == CursorType::CURSOR_TYPE_SHOVEL ||
 		mCursorObject->mCursorType == CursorType::CURSOR_TYPE_WATERING_CAN ||
 		mCursorObject->mCursorType == CursorType::CURSOR_TYPE_FERTILIZER ||
@@ -3214,6 +4385,17 @@ void Board::UpdateMousePosition()
 		if (aPlant && aPlant->mSeedType == SeedType::SEED_PUMPKINSHELL && CanPlantAt(aGridX, aGridY, SeedType::SEED_PUMPKINSHELL) == PlantingReason::PLANTING_OK)
 		{
 			aPlant->mHighlighted = true;
+		}
+	}
+	else if (IsV2FusionCursorType(mCursorObject->mCursorType) && IsV2FusionCatalystSeed(aCursorSeedType))
+	{
+		const int aGridX = PlantingPixelToGridX(mApp->mWidgetManager->mLastMouseX, mApp->mWidgetManager->mLastMouseY, aCursorSeedType);
+		const int aGridY = PlantingPixelToGridY(mApp->mWidgetManager->mLastMouseX, mApp->mWidgetManager->mLastMouseY, aCursorSeedType);
+		LevelingSystem::PlantFusionType aResultFusion = LevelingSystem::FUSION_NONE;
+		int aExtraSunCost = 0;
+		if (Plant* aHostPlant = FindV2FusionTargetAt(aGridX, aGridY, aCursorSeedType, aResultFusion, aExtraSunCost))
+		{
+			aHostPlant->mHighlighted = true;
 		}
 	}
 }
@@ -3329,6 +4511,39 @@ void Board::UpdateToolTip(const HitResult* theHitResult)
 		Rect aShovelButtonRect = GetShovelButtonRect();
 		mToolTip->mX = aShovelButtonRect.mX + 35;
 		mToolTip->mY = aShovelButtonRect.mY + 72;
+		mToolTip->mCenter = true;
+		mToolTip->mVisible = true;
+		return;
+	}
+
+	case GameObjectType::OBJECT_TYPE_LADDER:
+	{
+		const bool aZh = LevelingSystem::IsChineseLocaleActive();
+		const Rect aLadderRect = GetLadderButtonRect();
+		mToolTip->SetTitle(aZh ? "铁梯 [T]" : "Metal Ladder [T]");
+		if (mApp->mEasyPlantingCheat)
+		{
+			mToolTip->SetLabel(aZh
+				? "免费架设于坚果/高坚果/南瓜头\n点击已有铁梯可拆除"
+				: "Free: Wall-nut / Tall-nut / Pumpkin\nClick existing ladder to remove");
+		}
+		else
+		{
+			mToolTip->SetLabel(aZh
+				? "50阳光 | 15秒冷却 | 坚果/高坚果/南瓜头\n点击已有铁梯可拆除（不返阳光）\n提示：磁力菇仍会吸走铁梯"
+				: "50 Sun | 15s CD | Nut / Tall-nut / Pumpkin\nClick existing ladder to remove (0 refund)\nNote: Magnet-shroom pulls ladders");
+		}
+		if (!mApp->mEasyPlantingCheat && mLadderCooldownCs > 0)
+		{
+			const int aSec = (mLadderCooldownCs + 99) / 100;
+			mToolTip->SetWarningText(aZh ? std::format("冷却中：{}秒", aSec) : std::format("Recharging: {}s", aSec));
+		}
+		else if (!mApp->mEasyPlantingCheat && mSunMoney < LADDER_TOOL_COST)
+		{
+			mToolTip->SetWarningText(aZh ? "阳光不足" : "Not enough sun");
+		}
+		mToolTip->mX = aLadderRect.mX + aLadderRect.mWidth / 2;
+		mToolTip->mY = aLadderRect.mY + aLadderRect.mHeight + 4;
 		mToolTip->mCenter = true;
 		mToolTip->mVisible = true;
 		return;
@@ -3797,6 +5012,91 @@ void Board::MouseDownWithPlant(int x, int y, int theClickCount)
 	ClearAdvice(AdviceType::ADVICE_PLANT_POTATOE_MINE_ON_LILY);
 	ClearAdvice(AdviceType::ADVICE_SURVIVE_FLAGS);
 
+	// v2.0 Strict Drag-to-Fuse (intercepts before AddPlant so Ice-shroom never detonates!)
+	if (IsV2FusionCursorType(mCursorObject->mCursorType) && IsV2FusionCatalystSeed(aPlantingSeedType))
+	{
+		LevelingSystem::PlantFusionType aResultFusion = LevelingSystem::FUSION_NONE;
+		int aExtraSunCost = 0;
+		Plant* aHostPlant = FindV2FusionTargetAt(aGridX, aGridY, aPlantingSeedType, aResultFusion, aExtraSunCost);
+		if (aHostPlant != nullptr && LevelingSystem::IsV2Fusion(aResultFusion))
+		{
+			const bool aFree = mApp->mEasyPlantingCheat;
+			const bool aChargesPacket =
+				(mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_BANK &&
+				 !HasConveyorBeltSeedBank());
+			const int aPacketCost = aChargesPacket
+				? GetCurrentPlantCost(mCursorObject->mType, mCursorObject->mImitaterType)
+				: 0;
+			const int aTotalCost = aPacketCost + aExtraSunCost;
+			if (!aFree && !CanTakeSunMoney(aTotalCost))
+			{
+				mOutOfMoneyCounter = 70;
+				mApp->PlaySample(Sexy::SOUND_BUZZER);
+				const LevelingSystem::V2FusionMeta* aMeta = LevelingSystem::GetV2FusionMeta(aResultFusion);
+				const bool aZh = LevelingSystem::IsChineseLocaleActive();
+				const std::string aName = aMeta ? std::string(aZh ? aMeta->mNameZh : aMeta->mNameEn) : std::string();
+				if (aExtraSunCost > 0)
+				{
+					DisplayAdvice(
+						aZh ? std::format("融合{}需要 {} 阳光（含附加费 {}）", aName, aTotalCost, aExtraSunCost)
+						    : std::format("Need {} Sun to fuse {} (+{} surcharge)", aTotalCost, aName, aExtraSunCost),
+						MessageStyle::MESSAGE_STYLE_HINT_FAST,
+						AdviceType::ADVICE_NONE);
+				}
+				return;
+			}
+			if (!aFree && aTotalCost > 0 && !TakeSunMoney(aTotalCost))
+			{
+				return;
+			}
+
+			if (mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_BANK)
+			{
+				mSeedBank->mSeedPackets[mCursorObject->mSeedBankIndex].WasPlanted();
+			}
+			else if (mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_USABLE_COIN)
+			{
+				if (Coin* aCoin = mCoins.DataArrayTryToGet(mCursorObject->mCoinID))
+				{
+					aCoin->Die();
+				}
+				mCursorObject->mCoinID = CoinID::COINID_NULL;
+			}
+
+			// Mutate live host in place (preserves mPlantXp, mPlantLevel & daytime sleep state).
+			aHostPlant->ApplyV2Fusion(aResultFusion);
+			if (aHostPlant->mPlantLevel > 1)
+			{
+				aHostPlant->mXpBarTimer = 180;
+			}
+
+			const LevelingSystem::V2FusionMeta* aMeta = LevelingSystem::GetV2FusionMeta(aResultFusion);
+			const Color aColA = aMeta ? aMeta->mTintColor : Color(120, 224, 255, 255);
+			const Color aColB = aMeta ? aMeta->mBadgeBgColor : Color(255, 240, 175, 255);
+			const float aCx = static_cast<float>(aHostPlant->mX + 40);
+			const float aCy = static_cast<float>(aHostPlant->mY + 42);
+			mLevelVfx.SpawnFusionBurst(aCx, aCy, aColA, aColB);
+			const bool aOnPool = IsPoolSquare(aGridX, aGridY);
+			mApp->AddPvzpParticle(
+				GridToPixelX(aGridX, aGridY) + 41,
+				GridToPixelY(aGridX, aGridY) + (aOnPool ? 64 : 74),
+				RenderLayer::RENDER_LAYER_TOP,
+				aOnPool ? ParticleEffect::PARTICLE_PLANTING_POOL : ParticleEffect::PARTICLE_PLANTING);
+			mApp->PlayFoley(FoleyType::FOLEY_PLANT);
+			mApp->PlaySample(Sexy::SOUND_PLANT);
+
+			const bool aZh = LevelingSystem::IsChineseLocaleActive();
+			const std::string aPopup = aMeta
+				? (aZh ? std::format("融合成功: {}", aMeta->mNameZh)
+				       : std::format("Fused: {}", aMeta->mNameEn))
+				: LevelingSystem::GetFusionPopupText(aResultFusion);
+			AddFloatingLevelText(aCx, static_cast<float>(aHostPlant->mY + 6), aPopup, aColA);
+
+			ClearCursor();
+			return;
+		}
+	}
+
 	if (!mApp->mEasyPlantingCheat && mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_BANK && !HasConveyorBeltSeedBank())
 	{
 		if (!TakeSunMoney(GetCurrentPlantCost(aPlantingSeedType, SeedType::SEED_NONE)))
@@ -3812,6 +5112,30 @@ void Board::MouseDownWithPlant(int x, int y, int theClickCount)
 	GetPlantsOnLawn(aGridX, aGridY, &aPlantOnLawn);
 	Plant* aNormalPlant = aPlantOnLawn.mNormalPlant;
 	Plant* aPumpkinPlant = aPlantOnLawn.mPumpkinPlant;
+	bool aIsUpgradePlant = false;
+	int aInheritedXp = 0;
+	if (IsPlantLevelingActive() && Plant::IsUpgrade(aPlantingSeedType))
+	{
+		if (aNormalPlant && aNormalPlant->IsUpgradableTo(aPlantingSeedType))
+		{
+			aIsUpgradePlant = true;
+			aInheritedXp = std::max(aInheritedXp, aNormalPlant->mPlantXp);
+		}
+		if (aPlantingSeedType == SeedType::SEED_CATTAIL && aPlantOnLawn.mUnderPlant && aPlantOnLawn.mUnderPlant->IsUpgradableTo(aPlantingSeedType))
+		{
+			aIsUpgradePlant = true;
+			aInheritedXp = std::max(aInheritedXp, aPlantOnLawn.mUnderPlant->mPlantXp);
+		}
+		if (aPlantingSeedType == SeedType::SEED_COBCANNON)
+		{
+			Plant* aRightPlant = GetTopPlantAt(aGridX + 1, aGridY, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
+			if (aRightPlant && aRightPlant->IsUpgradableTo(aPlantingSeedType))
+			{
+				aIsUpgradePlant = true;
+				aInheritedXp = std::max(aInheritedXp, aRightPlant->mPlantXp);
+			}
+		}
+	}
 	if (aNormalPlant && aNormalPlant->IsUpgradableTo(aPlantingSeedType))
 	{
 		if (aPlantingSeedType == SeedType::SEED_GLOOMSHROOM)
@@ -3828,11 +5152,32 @@ void Board::MouseDownWithPlant(int x, int y, int theClickCount)
 			aNormalPlant->Die();
 		}
 	}
+	bool aRepairedSunPumpkin = false;
 	if (aPlantingSeedType == SeedType::SEED_PUMPKINSHELL && aPumpkinPlant)
 	{
 		if (aPumpkinPlant->mSeedType == SeedType::SEED_PUMPKINSHELL)
 		{
-			aPumpkinPlant->Die();
+			if (aPumpkinPlant->mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_SUN_PUMPKIN &&
+				(mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_BANK ||
+				 mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_USABLE_COIN))
+			{
+				// Preserve Sun Pumpkin fusion, level, XP, and sun-production counters on Wall-nut First Aid repair.
+				aPumpkinPlant->mPlantHealth = aPumpkinPlant->mPlantMaxHealth;
+				aPumpkinPlant->mLevelUpFlashCounter = 30;
+				aPumpkinPlant->mXpBarTimer = 180;
+				const bool aOnPool = IsPoolSquare(aGridX, aGridY);
+				mApp->AddPvzpParticle(
+					GridToPixelX(aGridX, aGridY) + 41,
+					GridToPixelY(aGridX, aGridY) + (aOnPool ? 64 : 74),
+					RenderLayer::RENDER_LAYER_TOP,
+					aOnPool ? ParticleEffect::PARTICLE_PLANTING_POOL : ParticleEffect::PARTICLE_PLANTING);
+				mApp->PlayFoley(FoleyType::FOLEY_PLANT);
+				aRepairedSunPumpkin = true;
+			}
+			else
+			{
+				aPumpkinPlant->Die();
+			}
 		}
 	}
 	if (aPlantingSeedType == SeedType::SEED_COBCANNON)
@@ -3865,21 +5210,49 @@ void Board::MouseDownWithPlant(int x, int y, int theClickCount)
 	}
 	else if (mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_USABLE_COIN)
 	{
-		AddPlant(aGridX, aGridY, mCursorObject->mType, mCursorObject->mImitaterType);
+		if (!aRepairedSunPumpkin)
+		{
+			Plant* aPlant = AddPlant(aGridX, aGridY, mCursorObject->mType, mCursorObject->mImitaterType);
+			if (aIsUpgradePlant && aPlant && IsPlantLevelingActive())
+			{
+				aPlant->mPlantXp = std::clamp(aInheritedXp + LevelingSystem::PLANT_UPGRADE_XP_BONUS, 0, LevelingSystem::MAX_PLANT_XP);
+				aPlant->mPlantLevel = LevelingSystem::GetPlantLevelForXp(aPlant->mPlantXp);
+				aPlant->RefreshStatsForLevelingState();
+				aPlant->mPlantHealth = aPlant->mPlantMaxHealth;
+				if (aPlant->mPlantLevel > 1)
+				{
+					aPlant->mXpBarTimer = 180;
+				}
+			}
+		}
 		Coin* aCoin = mCoins.DataArrayTryToGet(mCursorObject->mCoinID);
 		mCursorObject->mCoinID = CoinID::COINID_NULL;
 		aCoin->Die();
 	}
 	else if (mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_BANK)
 	{
-		Plant* aPlant = AddPlant(aGridX, aGridY, mCursorObject->mType, mCursorObject->mImitaterType);
-		if (aIsAwake)
+		if (!aRepairedSunPumpkin)
 		{
-			aPlant->SetSleeping(false);
-		}
-		else
-		{
-			aPlant->mWakeUpCounter = aWakeUpCounter;
+			Plant* aPlant = AddPlant(aGridX, aGridY, mCursorObject->mType, mCursorObject->mImitaterType);
+			if (aIsUpgradePlant && aPlant && IsPlantLevelingActive())
+			{
+				aPlant->mPlantXp = std::clamp(aInheritedXp + LevelingSystem::PLANT_UPGRADE_XP_BONUS, 0, LevelingSystem::MAX_PLANT_XP);
+				aPlant->mPlantLevel = LevelingSystem::GetPlantLevelForXp(aPlant->mPlantXp);
+				aPlant->RefreshStatsForLevelingState();
+				aPlant->mPlantHealth = aPlant->mPlantMaxHealth;
+				if (aPlant->mPlantLevel > 1)
+				{
+					aPlant->mXpBarTimer = 180;
+				}
+			}
+			if (aIsAwake)
+			{
+				aPlant->SetSleeping(false);
+			}
+			else
+			{
+				aPlant->mWakeUpCounter = aWakeUpCounter;
+			}
 		}
 
 		mSeedBank->mSeedPackets[mCursorObject->mSeedBankIndex].WasPlanted();
@@ -3910,6 +5283,19 @@ void Board::MouseDownWithPlant(int x, int y, int theClickCount)
 				aPumpkinPlant = GetTopPlantAt(aGridX, aRow, PlantPriority::TOPPLANT_ONLY_PUMPKIN);
 				if (aPumpkinPlant && aPumpkinPlant->mSeedType == SeedType::SEED_PUMPKINSHELL)
 				{
+					if (aPumpkinPlant->mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_SUN_PUMPKIN)
+					{
+						aPumpkinPlant->mPlantHealth = aPumpkinPlant->mPlantMaxHealth;
+						aPumpkinPlant->mLevelUpFlashCounter = 30;
+						aPumpkinPlant->mXpBarTimer = 180;
+						const bool aOnPool = IsPoolSquare(aGridX, aRow);
+						mApp->AddPvzpParticle(
+							GridToPixelX(aGridX, aRow) + 41,
+							GridToPixelY(aGridX, aRow) + (aOnPool ? 64 : 74),
+							RenderLayer::RENDER_LAYER_TOP,
+							aOnPool ? ParticleEffect::PARTICLE_PLANTING_POOL : ParticleEffect::PARTICLE_PLANTING);
+						continue;
+					}
 					aPumpkinPlant->Die();
 				}
 			}
@@ -4025,6 +5411,65 @@ void Board::MouseDownWithTool(int x, int y, int theClickCount, CursorType theCur
 		return;
 	}
 
+	if (theCursorType == CursorType::CURSOR_TYPE_LADDER)
+	{
+		if (!CanShowLadderTool())
+		{
+			ClearCursor();
+			return;
+		}
+		if (GetLadderButtonRect().Contains(x, y))
+		{
+			ClearCursor();
+			mApp->PlayFoley(FoleyType::FOLEY_DROP);
+			return;
+		}
+
+		const int aGridX = PixelToGridX(x, y);
+		const int aGridY = PixelToGridY(x, y);
+		const int aMaxRows = StageHas6Rows() ? 6 : 5;
+		if (aGridX >= 0 && aGridX < MAX_GRID_SIZE_X && aGridY >= 0 && aGridY < aMaxRows)
+		{
+			if (GridItem* aExistingLadder = GetLadderAt(aGridX, aGridY))
+			{
+				aExistingLadder->GridItemDie();
+				mApp->PlayFoley(FoleyType::FOLEY_USE_SHOVEL);
+				mApp->PlaySample(Sexy::SOUND_LADDER_ZOMBIE);
+				ClearCursor();
+				return;
+			}
+			if (CanPlaceLadderAt(aGridX, aGridY))
+			{
+				if (!mApp->mEasyPlantingCheat && mLadderCooldownCs > 0)
+				{
+					mApp->PlaySample(Sexy::SOUND_BUZZER);
+					ClearCursor();
+					return;
+				}
+				if (!mApp->mEasyPlantingCheat && !TakeSunMoney(LADDER_TOOL_COST))
+				{
+					mOutOfMoneyCounter = 70;
+					mApp->PlaySample(Sexy::SOUND_BUZZER);
+					ClearCursor();
+					return;
+				}
+				AddALadder(aGridX, aGridY);
+				if (!mApp->mEasyPlantingCheat)
+				{
+					mLadderCooldownCs = LADDER_TOOL_COOLDOWN_CS;
+				}
+				mApp->PlaySample(Sexy::SOUND_LADDER_ZOMBIE);
+				mApp->PlayFoley(FoleyType::FOLEY_PLANT);
+				ClearCursor();
+				return;
+			}
+		}
+
+		mApp->PlayFoley(FoleyType::FOLEY_DROP);
+		ClearCursor();
+		return;
+	}
+
 	Plant* aPlant = ToolHitTest(x, y);
 	if (aPlant == nullptr)
 	{
@@ -4032,6 +5477,14 @@ void Board::MouseDownWithTool(int x, int y, int theClickCount, CursorType theCur
 	}
 	else if (theCursorType == CursorType::CURSOR_TYPE_SHOVEL)
 	{
+		if (GridItem* aLadder = GetLadderAt(aPlant->mPlantCol, aPlant->mRow))
+		{
+			aLadder->GridItemDie();
+			mApp->PlayFoley(FoleyType::FOLEY_USE_SHOVEL);
+			mApp->PlaySample(Sexy::SOUND_LADDER_ZOMBIE);
+			ClearCursor();
+			return;
+		}
 		mApp->PlayFoley(FoleyType::FOLEY_USE_SHOVEL);
 		mPlantsShoveled++;
 		aPlant->Die();
@@ -4162,6 +5615,11 @@ bool Board::MouseHitTest(int x, int y, HitResult* theHitResult)
 	if (mShowShovel && aShovelButtonRect.Contains(x, y) && CanInteractWithBoardButtons())
 	{
 		theHitResult->mObjectType = GameObjectType::OBJECT_TYPE_SHOVEL;
+		return true;
+	}
+	if (CanShowLadderTool() && GetLadderButtonRect().Contains(x, y) && CanInteractWithBoardButtons())
+	{
+		theHitResult->mObjectType = GameObjectType::OBJECT_TYPE_LADDER;
 		return true;
 	}
 
@@ -4296,6 +5754,22 @@ void Board::PickUpTool(GameObjectType theObjectType)
 		mApp->PlayFoley(FoleyType::FOLEY_SHOVEL);
 		break;
 
+	case GameObjectType::OBJECT_TYPE_LADDER:
+		if (!CanShowLadderTool())
+			break;
+		if (!mApp->mEasyPlantingCheat && (mLadderCooldownCs > 0 || mSunMoney < LADDER_TOOL_COST) && !HasAnyLadderOnBoard())
+		{
+			if (mLadderCooldownCs <= 0 && mSunMoney < LADDER_TOOL_COST)
+			{
+				mOutOfMoneyCounter = 70;
+			}
+			mApp->PlaySample(Sexy::SOUND_BUZZER);
+			break;
+		}
+		mCursorObject->mCursorType = CursorType::CURSOR_TYPE_LADDER;
+		mApp->PlayFoley(FoleyType::FOLEY_SHOVEL);
+		break;
+
 	case GameObjectType::OBJECT_TYPE_WATERING_CAN:
 		if (mTutorialState == TutorialState::TUTORIAL_ZEN_GARDEN_PICKUP_WATER)
 		{
@@ -4394,6 +5868,13 @@ void Board::MouseDown(int x, int y, int theClickCount)
 	if (mTimeStopCounter > 0)
 		return;
 
+	if (CanShowSpeedToggle(this) && CanInteractWithBoardButtons() && theClickCount > 0 && kSpeedToggleRect.Contains(x, y))
+	{
+		mApp->CycleGameSpeed();
+		mApp->PlaySample(Sexy::SOUND_BUTTONCLICK);
+		return;
+	}
+
 	HitResult aHitResult;
 	MouseHitTest(x, y, &aHitResult);
 	if (mChallenge->MouseDown(x, y, theClickCount, &aHitResult))
@@ -4460,6 +5941,7 @@ void Board::MouseDown(int x, int y, int theClickCount)
 	}
 
 	if (aCursor == CursorType::CURSOR_TYPE_SHOVEL ||
+		aCursor == CursorType::CURSOR_TYPE_LADDER ||
 		aCursor == CursorType::CURSOR_TYPE_WATERING_CAN ||
 		aCursor == CursorType::CURSOR_TYPE_FERTILIZER ||
 		aCursor == CursorType::CURSOR_TYPE_BUG_SPRAY ||
@@ -4498,6 +5980,7 @@ void Board::MouseDown(int x, int y, int theClickCount)
 			mApp->PlaySample(Sexy::SOUND_TAP);
 			break;
 		case GameObjectType::OBJECT_TYPE_SHOVEL:
+		case GameObjectType::OBJECT_TYPE_LADDER:
 		case GameObjectType::OBJECT_TYPE_WATERING_CAN:
 		case GameObjectType::OBJECT_TYPE_FERTILIZER:
 		case GameObjectType::OBJECT_TYPE_BUG_SPRAY:
@@ -5020,6 +6503,9 @@ void Board::UpdateGameObjects()
 	{
 		mSeedBank->mSeedPackets[i].Update();
 	}
+
+	UpdateFloatingLevelTexts(this);
+	mLevelVfx.Update();
 }
 
 void Board::StopAllZombieSounds()
@@ -5678,6 +7164,10 @@ void Board::UpdateGame()
 		return;
 
 	mMainCounter++;
+	if (mLadderCooldownCs > 0)
+	{
+		mLadderCooldownCs--;
+	}
 	UpdateSunSpawning();
 	UpdateZombieSpawning();
 	UpdateIce();
@@ -6529,6 +8019,7 @@ void Board::DrawGameObjects(Graphics* g)
 
 		case RenderObjectType::RENDER_ITEM_BACKDROP:
 			DrawBackdrop(g);
+			mLevelVfx.DrawGroundLayer(g);
 			break;
 
 		case RenderObjectType::RENDER_ITEM_DOOR_MASK:
@@ -6950,6 +8441,10 @@ void Board::DrawShovel(Graphics* g)
 				g->SetColorizeImages(false);
 			}
 		}
+		if (CanShowLadderTool() && GetLadderButtonRect().mY == 0)
+		{
+			DrawLadderTool(g);
+		}
 	}
 
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN || mApp->mGameMode == GameMode::GAMEMODE_TREE_OF_WISDOM)
@@ -7220,6 +8715,11 @@ void Board::DrawTopRightUI(Graphics* g)
 		mStoreButton->Draw(g);
 		g->SetColorizeImages(false);
 	}
+
+	if (!StageHasFog())
+	{
+		// 1x speed pill & 9-10 slot Ladder tool are drawn in DrawUITop so row-0 zombies never cover them.
+	}
 }
 
 void Board::DrawUIBottom(Graphics* g)
@@ -7386,7 +8886,12 @@ void Board::UpdateFog()
 
 		if (aPlant->mSeedType == SeedType::SEED_PLANTERN)
 		{
-			ClearFogAroundPlant(aPlant, 4);
+			int aFogSize = 4;
+			if (IsPlantLevelingActive() && LevelingSystem::GetPlanternExtraFogPx(aPlant->mPlantLevel) > 0)
+			{
+				aFogSize += 1;
+			}
+			ClearFogAroundPlant(aPlant, aFogSize);
 		}
 		else if (aPlant->mSeedType == SeedType::SEED_TORCHWOOD)
 		{
@@ -7501,6 +9006,18 @@ void Board::DrawUITop(Graphics* g)
 	{
 		mAdvice->Draw(g);
 	}
+
+	mLevelVfx.DrawAirLayer(g);
+	DrawSpeedTogglePill(this, g);
+	if (CanShowLadderTool() && GetLadderButtonRect().mY != 0)
+	{
+		DrawLadderTool(g);
+	}
+	DrawFloatingLevelTexts(this, g);
+	DrawHoverPlantTooltip(this, g);
+	DrawHoverZombieTooltip(this, g);
+	DrawLadderTargetHighlights(this, g);
+	DrawFusionTargetHighlightsAndPreview(this, g);
 
 	if (mTimeStopCounter == 0 && mCursorObject->BeginDraw(g))
 	{
@@ -7712,6 +9229,69 @@ void Board::KeyDown(KeyCode theKey)
 		mApp->mGameMode != GameMode::GAMEMODE_TREE_OF_WISDOM)
 	{
 		mCutScene->KeyDown(theKey);
+	}
+	else if (mApp->mGameScene == GameScenes::SCENE_PLAYING && !mPaused && mSeedBank &&
+		!HasConveyorBeltSeedBank() && !mApp->IsSlotMachineLevel() &&
+		mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_BEGHOULED &&
+		mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_BEGHOULED_TWIST &&
+		mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_ZOMBIQUARIUM &&
+		mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN &&
+		mApp->mGameMode != GameMode::GAMEMODE_TREE_OF_WISDOM &&
+		mTimeStopCounter == 0 && mBoardFadeOutCounter < 0 &&
+		!IsScaryPotterDaveTalking() && mApp->GetDialogCount() == 0 &&
+		((theKey >= static_cast<KeyCode>('1') && theKey <= static_cast<KeyCode>('9')) || theKey == static_cast<KeyCode>('0')))
+	{
+		const int aSlot = (theKey == static_cast<KeyCode>('0')) ? 9 : (static_cast<int>(theKey) - static_cast<int>('1'));
+		if (aSlot >= 0 && aSlot < mSeedBank->mNumPackets && aSlot < SEEDBANK_MAX)
+		{
+			SeedPacket& aPacket = mSeedBank->mSeedPackets[aSlot];
+			if (aPacket.mPacketType != SeedType::SEED_NONE)
+			{
+				if (mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_BANK &&
+					mCursorObject->mSeedBankIndex == aSlot)
+				{
+					RefreshSeedPacketFromCursor();
+					mApp->PlayFoley(FoleyType::FOLEY_DROP);
+				}
+				else if (aPacket.CanPickUp() || mApp->mEasyPlantingCheat)
+				{
+					if (mCursorObject->mCursorType != CursorType::CURSOR_TYPE_NORMAL)
+					{
+						RefreshSeedPacketFromCursor();
+					}
+					aPacket.MouseDown(aPacket.mX + aPacket.mOffsetX + 1, aPacket.mY + 1, 1);
+				}
+				else
+				{
+					mApp->PlaySample(Sexy::SOUND_BUZZER);
+				}
+			}
+		}
+		return;
+	}
+	else if (theKey == static_cast<KeyCode>('T') || theKey == static_cast<KeyCode>('t'))
+	{
+		if (mApp->mGameScene == GameScenes::SCENE_PLAYING && !mPaused &&
+			CanShowLadderTool() && mTimeStopCounter == 0 && mBoardFadeOutCounter < 0 &&
+			!IsScaryPotterDaveTalking() && mApp->GetDialogCount() == 0 &&
+			mApp->mCrazyDaveState == CrazyDaveState::CRAZY_DAVE_OFF)
+		{
+			if (mCursorObject->mCursorType == CursorType::CURSOR_TYPE_LADDER)
+			{
+				ClearCursor();
+				mApp->PlayFoley(FoleyType::FOLEY_DROP);
+			}
+			else
+			{
+				if (mCursorObject->mCursorType != CursorType::CURSOR_TYPE_NORMAL)
+				{
+					RefreshSeedPacketFromCursor();
+				}
+				PickUpTool(GameObjectType::OBJECT_TYPE_LADDER);
+			}
+			UpdateCursor();
+			return;
+		}
 	}
 	else if (theKey == KeyCode::KEYCODE_RETURN || theKey == KeyCode::KEYCODE_SPACE)
 	{
@@ -9359,7 +10939,7 @@ bool Board::PlantingRequirementsMet(SeedType theSeedType)
 	case SeedType::SEED_TWINSUNFLOWER:		return CountPlantByType(SeedType::SEED_SUNFLOWER);
 	case SeedType::SEED_GLOOMSHROOM:		return CountPlantByType(SeedType::SEED_FUMESHROOM);
 	case SeedType::SEED_CATTAIL:			return CountEmptyPotsOrLilies(SeedType::SEED_LILYPAD);
-	case SeedType::SEED_WINTERMELON:		return CountPlantByType(SeedType::SEED_MELONPULT);
+	case SeedType::SEED_WINTERMELON:		return CountPlantByType(SeedType::SEED_MELONPULT) || HasV2FusionHostForCatalyst(SeedType::SEED_WINTERMELON);
 	case SeedType::SEED_GOLD_MAGNET:		return CountPlantByType(SeedType::SEED_MAGNETSHROOM);
 	case SeedType::SEED_SPIKEROCK:			return CountPlantByType(SeedType::SEED_SPIKEWEED);
 	case SeedType::SEED_COBCANNON:			return HasValidCobCannonSpot();
@@ -9574,4 +11154,179 @@ int Board::NumberZombiesInWave(int theWaveIndex)
 bool Board::IsZombieTypeSpawnedOnly(ZombieType theZombieType)
 {
 	return (theZombieType == ZombieType::ZOMBIE_BACKUP_DANCER || theZombieType == ZombieType::ZOMBIE_BOBSLED || theZombieType == ZombieType::ZOMBIE_IMP);
+}
+
+bool Board::IsLevelSystemActive() const
+{
+	return mLevelSystemEnabled && mApp && !mApp->mPlayingDemoBuffer &&
+		LevelingSystem::IsLevelingAllowedInGameMode(mApp->mGameMode);
+}
+
+bool Board::ShouldShowCombatStats() const
+{
+	return mApp && mApp->mPlayerInfo && mApp->mPlayerInfo->mShowCombatStats;
+}
+
+bool Board::IsPlantLevelingActive() const
+{
+	return IsLevelSystemActive() && LevelingSystem::IsPlantLevelingAllowedInStage(mApp->mGameMode, mLevel);
+}
+
+bool Board::HasV2FusionHostForCatalyst(SeedType theCatalystSeed)
+{
+	if (!IsPlantLevelingActive() || HasConveyorBeltSeedBank() || !IsV2FusionCatalystSeed(theCatalystSeed))
+		return false;
+
+	for (Plant* aPlant : mPlants)
+	{
+		if (!aPlant || aPlant->mDead || aPlant->mSquished || !aPlant->mIsOnBoard)
+			continue;
+		if (aPlant->mOnBungeeState == PlantOnBungeeState::GETTING_GRABBED_BY_BUNGEE)
+			continue;
+		if (aPlant->mSeedType == SeedType::SEED_IMITATER && aPlant->mState == PlantState::STATE_IMITATER_MORPHING)
+			continue;
+
+		const SeedType aHostSeed = ResolveEffectivePlantSeed(aPlant);
+		int aExtraSun = 0;
+		const LevelingSystem::PlantFusionType aResult =
+			LevelingSystem::FindV2FusionMatch(aHostSeed, aPlant->mFusionType, theCatalystSeed, aExtraSun);
+		if (!LevelingSystem::IsV2Fusion(aResult))
+			continue;
+
+		PlantsOnLawn aPlantsOnLawn;
+		GetPlantsOnLawn(aPlant->mPlantCol, aPlant->mRow, &aPlantsOnLawn);
+		if (aPlantsOnLawn.mNormalPlant == aPlant || aPlantsOnLawn.mPumpkinPlant == aPlant)
+			return true;
+	}
+	return false;
+}
+
+Plant* Board::FindV2FusionTargetAt(
+	int theGridX,
+	int theGridY,
+	SeedType theCatalystSeed,
+	LevelingSystem::PlantFusionType& outResultFusion,
+	int& outExtraSunCost)
+{
+	outResultFusion = LevelingSystem::FUSION_NONE;
+	outExtraSunCost = 0;
+
+	if (!IsPlantLevelingActive() || HasConveyorBeltSeedBank() || !IsV2FusionCatalystSeed(theCatalystSeed))
+		return nullptr;
+
+	const int aMaxRows = StageHas6Rows() ? 6 : 5;
+	if (theGridX < 0 || theGridX >= MAX_GRID_SIZE_X || theGridY < 0 || theGridY >= aMaxRows)
+		return nullptr;
+
+	PlantsOnLawn aPlantsOnLawn;
+	GetPlantsOnLawn(theGridX, theGridY, &aPlantsOnLawn);
+
+	Plant* aCandidates[2] = { aPlantsOnLawn.mNormalPlant, aPlantsOnLawn.mPumpkinPlant };
+	for (Plant* aCandidate : aCandidates)
+	{
+		if (!aCandidate || aCandidate->mDead || aCandidate->mSquished || !aCandidate->mIsOnBoard)
+			continue;
+		if (aCandidate->mOnBungeeState == PlantOnBungeeState::GETTING_GRABBED_BY_BUNGEE)
+			continue;
+		if (aCandidate->mSeedType == SeedType::SEED_IMITATER && aCandidate->mState == PlantState::STATE_IMITATER_MORPHING)
+			continue;
+
+		const SeedType aHostSeed = ResolveEffectivePlantSeed(aCandidate);
+		if (aHostSeed == SeedType::SEED_COBCANNON)
+			continue;
+
+		int aExtraSun = 0;
+		const LevelingSystem::PlantFusionType aResult =
+			LevelingSystem::FindV2FusionMatch(aHostSeed, aCandidate->mFusionType, theCatalystSeed, aExtraSun);
+		if (LevelingSystem::IsV2Fusion(aResult))
+		{
+			outResultFusion = aResult;
+			outExtraSunCost = aExtraSun;
+			return aCandidate;
+		}
+	}
+
+	return nullptr;
+}
+
+void Board::AddFloatingLevelText(float theX, float theY, const std::string& theText, const Color& theColor)
+{
+	if (theText.empty())
+		return;
+
+	while (static_cast<int>(mFloatingLevelTexts.size()) >= LevelingSystem::MAX_FLOATING_LEVEL_TEXTS)
+	{
+		mFloatingLevelTexts.erase(mFloatingLevelTexts.begin());
+	}
+
+	LevelingSystem::FloatingLevelText aEntry;
+	aEntry.mX = theX;
+	aEntry.mY = theY;
+	aEntry.mVelY = -0.35f;
+	aEntry.mAge = 0;
+	aEntry.mDuration = 85;
+	aEntry.mColorRgba = static_cast<uint32_t>(theColor.ToInt());
+	aEntry.mText = theText;
+	mFloatingLevelTexts.push_back(std::move(aEntry));
+}
+
+void Board::ApplyLevelSystemToggle(bool theEnabled)
+{
+	mLevelSystemEnabled = theEnabled;
+	if (!theEnabled)
+	{
+		mInspectPlantID = PlantID::PLANTID_NULL;
+	}
+	for (Plant* aPlant : mPlants)
+	{
+		if (aPlant->mDead)
+			continue;
+		aPlant->RefreshStatsForLevelingState();
+	}
+}
+
+void Board::GrantInstantAllyXpBurst(int theCenterX, int theCenterY, SeedType theSeedType, SeedType theImitaterType)
+{
+	if (!IsPlantLevelingActive())
+		return;
+
+	const SeedType aEffectiveType = (theSeedType == SeedType::SEED_IMITATER && theImitaterType != SeedType::SEED_NONE)
+		? theImitaterType
+		: theSeedType;
+	const int aXpBurst = LevelingSystem::GetInstantAllyXpBurst(aEffectiveType);
+	if (aXpBurst <= 0)
+		return;
+
+	constexpr int kRadiusSq = 160 * 160;
+	int aBuffedCount = 0;
+	for (Plant* aPlant : mPlants)
+	{
+		if (aPlant->mDead || aPlant->mSquished || !aPlant->mIsOnBoard)
+			continue;
+		if (aPlant->mOnBungeeState == PlantOnBungeeState::RISING_WITH_BUNGEE)
+			continue;
+
+		const SeedType aOtherType = (aPlant->mSeedType == SeedType::SEED_IMITATER && aPlant->mImitaterType != SeedType::SEED_NONE)
+			? aPlant->mImitaterType
+			: aPlant->mSeedType;
+		if (LevelingSystem::IsInstantAshPlant(aOtherType))
+			continue;
+
+		const int aDx = (aPlant->mX + 40) - theCenterX;
+		const int aDy = (aPlant->mY + 40) - theCenterY;
+		if (aDx * aDx + aDy * aDy > kRadiusSq)
+			continue;
+
+		aPlant->GrantLevelXp(aXpBurst);
+		aBuffedCount++;
+	}
+
+	if (aBuffedCount > 0)
+	{
+		AddFloatingLevelText(
+			static_cast<float>(theCenterX),
+			static_cast<float>(theCenterY - 14),
+			std::format("+{} XP", aXpBurst),
+			Color(136, 255, 178, 255));
+	}
 }

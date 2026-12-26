@@ -20,6 +20,7 @@
  */
 
 #include <climits>
+#include <cmath>
 #include <format>
 
 #include "Plant.h"
@@ -36,6 +37,8 @@
 #include "System/PlayerInfo.h"
 #include "System/Zombatar.h"
 #include "System/Music.h"
+#include "System/LevelingSystem.h"
+#include "System/LevelingVfx.h"
 #include "Widget/AlmanacDialog.h"
 #include "../PvzpLib/PvzpFoley.h"
 #include "../PvzpLib/PvzpDebug.h"
@@ -46,6 +49,7 @@
 #include "../PvzpLib/PvzpParticle.h"
 #include <algorithm>
 #include <iterator>
+#include "graphics/Font.h"
 #include "graphics/Graphics.h"
 
 constexpr const int ZOMBIE_START_RANDOM_OFFSET = 40;
@@ -229,6 +233,20 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	mMoweredReanimID = ReanimationID::REANIMATIONID_NULL;
 	mZombatarHeadReanimID = ReanimationID::REANIMATIONID_NULL;
 	mLastPortalX = -1;
+	mZombieLevel = 1;
+	mFrostBuildup = 0;
+	mFrostFreezeImmuneTimer = 0;
+	mButterStunImmuneTimer = 0;
+	mPostArmorLungeTimer = 0;
+	mPostVaultBitesLeft = 0;
+	mDiggerSurfaceChewTimer = 0;
+	mLastBiteHasteTimer = 0;
+	mArmorBreakLungeTriggered = false;
+	mNewspaperCcImmuneTimer = 0;
+	mDropSurgeTimer = 0;
+	mClimbHasteTimer = 0;
+	mChewDmgAccum = 0;
+	mJackLowHpTelegraphed = false;
 	for (int i = 0; i < MAX_ZOMBIE_FOLLOWERS; i++)
 	{
 		mFollowerZombieID[i] = ZombieID::ZOMBIEID_NULL;
@@ -900,6 +918,10 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	{
 		mBodyMaxHealth = 300;
 	}
+	if (theParentZombie != nullptr)
+	{
+		ApplyZombieLevel(theParentZombie->mZombieLevel);
+	}
 
 	if (IsOnBoard())
 	{
@@ -1332,7 +1354,7 @@ void Zombie::BungeeLanding()
 	else  // otherwise start stealing the plant
 	{
 		mZombiePhase = ZombiePhase::PHASE_BUNGEE_AT_BOTTOM;
-		mPhaseCounter = 300;
+		mPhaseCounter = (mZombieLevel >= 3) ? 270 : 300;
 		PlayZombieReanim("anim_idle", ReanimLoopType::REANIM_LOOP, 5, 24.0f);
 		mApp->ReanimationGet(mBodyReanimID)->mAnimTime = 0.5f;
 	}
@@ -1583,8 +1605,8 @@ void Zombie::UpdateZombieCatapult()
 		if (mPosX <= 650 && FindCatapultTarget() && mSummonCounter > 0)
 		{
 			mZombiePhase = ZombiePhase::PHASE_CATAPULT_LAUNCHING;
-			mPhaseCounter = 300;
-			PlayZombieReanim("anim_shoot", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 24.0f);
+			mPhaseCounter = (mZombieLevel >= 3) ? 270 : 300;
+			PlayZombieReanim("anim_shoot", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, (mZombieLevel >= 3) ? 26.4f : 24.0f);
 		}
 	}
 	else if (mZombiePhase == ZombiePhase::PHASE_CATAPULT_LAUNCHING)
@@ -1633,8 +1655,8 @@ void Zombie::UpdateZombieCatapult()
 		if (aPlant)
 		{
 			mZombiePhase = ZombiePhase::PHASE_CATAPULT_LAUNCHING;
-			mPhaseCounter = 300;
-			PlayZombieReanim("anim_shoot", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 24.0f);
+			mPhaseCounter = (mZombieLevel >= 3) ? 270 : 300;
+			PlayZombieReanim("anim_shoot", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, (mZombieLevel >= 3) ? 26.4f : 24.0f);
 		}
 		else
 		{
@@ -1660,6 +1682,10 @@ void Zombie::LandFlyer(unsigned int theDamageFlags)
 	else
 	{
 		mZombieHeight = ZombieHeight::HEIGHT_FALLING;
+		if (mZombieLevel >= 5)
+		{
+			mDropSurgeTimer = 150;
+		}
 	}
 }
 
@@ -1728,7 +1754,7 @@ void Zombie::UpdateZombiePolevaulter()
 			}
 
 			mZombiePhase = ZombiePhase::PHASE_POLEVAULTER_IN_VAULT;
-			PlayZombieReanim("anim_jump", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 24.0f);
+			PlayZombieReanim("anim_jump", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 24.0f * LevelingSystem::GetZombieVaultSpeedMult(mZombieLevel));
 
 			Reanimation* aBodyReanim = mApp->ReanimationGet(mBodyReanimID);
 			float aAnimDuration = aBodyReanim->mFrameCount / aBodyReanim->mAnimRate * 100.0f;
@@ -1786,6 +1812,7 @@ void Zombie::UpdateZombiePolevaulter()
 			mX = static_cast<int>(mPosX);
 			mZombiePhase = ZombiePhase::PHASE_POLEVAULTER_POST_VAULT;
 			mZombieAttackRect = Rect(50, 0, 20, 115);
+			mPostVaultBitesLeft = LevelingSystem::GetZombiePostVaultBonusBites(mZombieLevel);
 
 			StartWalkAnim(0);
 		}
@@ -1870,10 +1897,11 @@ void Zombie::UpdateZombieDolphinRider()
 				mApp->PlayFoley(FoleyType::FOLEY_DOLPHIN_BEFORE_JUMPING);
 				mApp->PlayFoley(FoleyType::FOLEY_PLANT_WATER);
 
-				mVelX = 0.5f;
+				const float aVaultMult = LevelingSystem::GetZombieVaultSpeedMult(mZombieLevel);
+				mVelX = 0.5f * aVaultMult;
 				mZombiePhase = ZombiePhase::PHASE_DOLPHIN_IN_JUMP;
 				mPhaseCounter = DOLPHIN_JUMP_TIME;
-				PlayZombieReanim("anim_dolphinjump", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 10.0f);
+				PlayZombieReanim("anim_dolphinjump", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 10.0f * aVaultMult);
 			}
 		}
 	}
@@ -1917,6 +1945,7 @@ void Zombie::UpdateZombieDolphinRider()
 			mZombieAttackRect = Rect(30, 0, 30, 115);
 			mZombieRect = Rect(20, 0, 42, 115);
 			mZombiePhase = ZombiePhase::PHASE_DOLPHIN_WALKING_IN_POOL;
+			mPostVaultBitesLeft = LevelingSystem::GetZombiePostVaultBonusBites(mZombieLevel);
 			StartWalkAnim(0);
 		}
 	}
@@ -2037,6 +2066,15 @@ void Zombie::UpdateZombieJackInTheBox()
 {
 	if (mZombiePhase == ZombiePhase::PHASE_JACK_IN_THE_BOX_RUNNING)
 	{
+		if (mZombieLevel >= 5 && !mJackLowHpTelegraphed && mHasHead && mBodyMaxHealth > 0 && mBodyHealth > 0 && mBodyHealth * 4 < mBodyMaxHealth)
+		{
+			mJackLowHpTelegraphed = true;
+			if (mPhaseCounter < 80)
+			{
+				mPhaseCounter = 80;
+			}
+			mApp->PlayFoley(FoleyType::FOLEY_JACK_SURPRISE);
+		}
 		if (mPhaseCounter <= 0 && mHasHead)
 		{
 			mPhaseCounter = 110;
@@ -2067,7 +2105,7 @@ void Zombie::UpdateZombieJackInTheBox()
 			else
 			{
 				mBoard->KillAllZombiesInRadius(mRow, aPosX, aPosY, JACK_IN_THE_BOX_ZOMBIE_RADIUS, 1, true, 255);
-				mBoard->KillAllPlantsInRadius(aPosX, aPosY, JACK_IN_THE_BOX_PLANT_RADIUS);
+				mBoard->KillAllPlantsInRadius(aPosX, aPosY, LevelingSystem::GetZombieJackBlastRadiusPx(mZombieLevel));
 			}
 
 			mApp->AddPvzpParticle(aPosX, aPosY, Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, 0), ParticleEffect::PARTICLE_JACKEXPLODE);
@@ -2208,6 +2246,7 @@ void Zombie::UpdateZombieGargantuar()
 #else
 			aZombieImp->mVelX = 3.0f;
 #endif
+			aZombieImp->ApplyZombieLevel(mZombieLevel);
 			aZombieImp->mChilledCounter = mChilledCounter;
 			aZombieImp->mVelZ = 0.5f * (aThrowingDistance / aZombieImp->mVelX) * THOWN_ZOMBIE_GRAVITY;
 			aZombieImp->PlayZombieReanim("anim_thrown", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 18.0f);
@@ -2286,7 +2325,12 @@ void Zombie::UpdateZombieGargantuar()
 	{
 		mZombiePhase = ZombiePhase::PHASE_GARGANTUAR_SMASHING;
 		mApp->PlayFoley(FoleyType::FOLEY_LOW_GROAN);
-		PlayZombieReanim("anim_smash", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 16.0f);
+		float aSmashRate = 16.0f / LevelingSystem::GetZombieHeavySlamWindupMult(mZombieLevel);
+		if (IsHeavyEnraged())
+		{
+			aSmashRate *= LevelingSystem::GetZombieHeavyEnrageSpeedMult(mZombieLevel);
+		}
+		PlayZombieReanim("anim_smash", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, aSmashRate);
 	}
 }
 
@@ -2690,7 +2734,7 @@ void Zombie::UpdateZombieBobsled()
 		}
 	}
 
-	mBoard->mIceTimer[mRow] = std::max(500, mBoard->mIceTimer[mRow]);
+	mBoard->mIceTimer[mRow] = std::max(500 + LevelingSystem::GetZombieIceTrailExtraCs(mZombieLevel), mBoard->mIceTimer[mRow]);
 	if (mPosX + 10.0f < mBoard->mIceMinX[mRow] && GetBobsledPosition() == 0)
 	{
 		TakeDamage(6, 8U);
@@ -2798,6 +2842,7 @@ void Zombie::UpdateZombieDigger()
 		{
 			mAltitude = 0.0f;
 			mZombiePhase = ZombiePhase::PHASE_DIGGER_WALKING_WITHOUT_AXE;
+			mDiggerSurfaceChewTimer = LevelingSystem::GetZombieDiggerSurfaceChewCs(mZombieLevel);
 			StartWalkAnim(20);
 		}
 	}
@@ -2807,6 +2852,7 @@ void Zombie::UpdateZombieDigger()
 		if (aBodyReanim->mLoopCount > 1)
 		{
 			mZombiePhase = ZombiePhase::PHASE_DIGGER_WALKING;
+			mDiggerSurfaceChewTimer = LevelingSystem::GetZombieDiggerSurfaceChewCs(mZombieLevel);
 			StartWalkAnim(20);
 		}
 	}
@@ -2834,6 +2880,13 @@ ZombieID Zombie::SummonBackupDancer(int theRow, int thePosX)
 
 	aZombie->SetAnimRate(0.0f);
 	aZombie->mMindControlled = mMindControlled;
+	aZombie->ApplyZombieLevel(mZombieLevel);
+	if (mZombieLevel >= 5)
+	{
+		const float aBonusHpMult = LevelingSystem::GetZombieBackupBonusHpMult(mZombieLevel);
+		aZombie->mBodyMaxHealth = std::max(1, static_cast<int>(std::lround(static_cast<float>(aZombie->mBodyMaxHealth) * aBonusHpMult)));
+		aZombie->mBodyHealth = aZombie->mBodyMaxHealth;
+	}
 
 	int aParticleX = static_cast<int>(aZombie->mPosX) + 60;
 	int aParticleY = static_cast<int>(aZombie->mPosY) + 110;
@@ -3039,7 +3092,7 @@ void Zombie::UpdateZombieDancer()
 
 		if (mHasHead && mSummonCounter == 0 && NeedsMoreBackupDancers())
 		{
-			mSummonCounter = 100;
+			mSummonCounter = std::max(1, static_cast<int>(std::lround(100.0f * LevelingSystem::GetZombieDancerSummonCdMult(mZombieLevel))));
 		}
 	}
 }
@@ -3904,6 +3957,10 @@ void Zombie::DropArm(unsigned int theDamageFlags)
 	}
 
 	mHasArm = false;
+	if (LevelingSystem::GetZombieGrowthFamily(mZombieType) == LevelingSystem::ZombieGrowthFamily::WALKER && mZombieLevel >= 5)
+	{
+		mLastBiteHasteTimer = LevelingSystem::GetZombieLastBiteHasteCs(mZombieLevel);
+	}
 	SetupReanimForLostArm(theDamageFlags);
 	mApp->PlayFoley(FoleyType::FOLEY_LIMBS_POP);
 }
@@ -3938,10 +3995,10 @@ void Zombie::UpdateDamageStates(unsigned int theDamageFlags)
 
 float Zombie::ZombieTargetLeadX(float theTime)
 {
-	float aSpeed = mVelX;
+	float aSpeed = mVelX * GetTraitSpeedMultiplier();
 	if (mChilledCounter > 0)
 	{
-		aSpeed *= CHILLED_SPEED_FACTOR;
+		aSpeed *= GetActiveChillSpeedFactor();
 	}
 	if (IsWalkingBackwards())
 	{
@@ -4050,7 +4107,7 @@ void Zombie::UpdateZamboni()
 	mBoard->mIceMinX[mRow] = std::min(mBoard->mIceMinX[mRow], anIceX);
 	if (anIceX < 800)
 	{
-		mBoard->mIceTimer[mRow] = 3000;
+		mBoard->mIceTimer[mRow] = 3000 + LevelingSystem::GetZombieIceTrailExtraCs(mZombieLevel);
 		if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_BOBSLED_BONANZA)
 		{
 			mBoard->mIceTimer[mRow] = INT_MAX;
@@ -4117,30 +4174,40 @@ void Zombie::UpdateZombieWalking()
 	if (aBodyReanim)
 	{
 		float aSpeed;
+		const float aSpeedMult = GetTraitSpeedMultiplier();
 		if (IsBouncingPogo() || mZombiePhase == ZombiePhase::PHASE_BALLOON_FLYING || mZombiePhase == ZombiePhase::PHASE_DOLPHIN_RIDING ||
 			mZombiePhase == ZombiePhase::PHASE_SNORKEL_WALKING_IN_POOL || mZombieType == ZombieType::ZOMBIE_CATAPULT)
 		{
-			aSpeed = mVelX;
+			aSpeed = mVelX * aSpeedMult;
 			if (IsMovingAtChilledSpeed())
 			{
-				aSpeed *= CHILLED_SPEED_FACTOR;
+				aSpeed *= GetActiveChillSpeedFactor();
 			}
 		}
-		else if (mZombieType == ZombieType::ZOMBIE_ZAMBONI || mZombiePhase == ZombiePhase::PHASE_DIGGER_TUNNELING || mZombiePhase == ZombiePhase::PHASE_DOLPHIN_IN_JUMP ||
-			IsBobsledTeamWithSled() || mZombiePhase == ZombiePhase::PHASE_POLEVAULTER_IN_VAULT || mZombiePhase == ZombiePhase::PHASE_SNORKEL_INTO_POOL)
+		else if (mZombiePhase == ZombiePhase::PHASE_DOLPHIN_IN_JUMP || mZombiePhase == ZombiePhase::PHASE_POLEVAULTER_IN_VAULT ||
+			mZombiePhase == ZombiePhase::PHASE_SNORKEL_INTO_POOL)
 		{
 			aSpeed = mVelX;
+		}
+		else if (mZombieType == ZombieType::ZOMBIE_ZAMBONI || mZombiePhase == ZombiePhase::PHASE_DIGGER_TUNNELING ||
+			IsBobsledTeamWithSled())
+		{
+			aSpeed = mVelX * aSpeedMult;
 		}
 		else if (aBodyReanim->TrackExists("_ground"))
 		{
-			aSpeed = aBodyReanim->GetTrackVelocity("_ground") * mScaleZombie;
+			aSpeed = aBodyReanim->GetTrackVelocity("_ground") * mScaleZombie * aSpeedMult;
+			if (IsMovingAtChilledSpeed())
+			{
+				aSpeed *= GetActiveChillSpeedFactor() / CHILLED_SPEED_FACTOR;
+			}
 		}
 		else
 		{
-			aSpeed = mVelX;
+			aSpeed = mVelX * aSpeedMult;
 			if (IsMovingAtChilledSpeed())
 			{
-				aSpeed *= CHILLED_SPEED_FACTOR;
+				aSpeed *= GetActiveChillSpeedFactor();
 			}
 		}
 
@@ -4205,10 +4272,10 @@ void Zombie::UpdateZombieWalking()
 
 		if (doWalk)
 		{
-			float aSpeed = mVelX;
+			float aSpeed = mVelX * GetTraitSpeedMultiplier();
 			if (IsMovingAtChilledSpeed())
 			{
-				aSpeed *= CHILLED_SPEED_FACTOR;
+				aSpeed *= GetActiveChillSpeedFactor();
 			}
 
 			if (IsWalkingBackwards())
@@ -4429,6 +4496,10 @@ void Zombie::UpdateClimbingLadder()
 	if (mAltitude >= aTargetHeight)
 	{
 		mZombieHeight = ZombieHeight::HEIGHT_FALLING;
+		if (mZombieLevel >= 5)
+		{
+			mClimbHasteTimer = 150;
+		}
 	}
 }
 
@@ -4623,6 +4694,10 @@ void Zombie::UpdatePlaying()
 			AddAttachedParticle(75, 106, ParticleEffect::PARTICLE_ICE_TRAP_RELEASE);
 		}
 	}
+	else if (mFrostFreezeImmuneTimer > 0)
+	{
+		mFrostFreezeImmuneTimer--;
+	}
 	if (mChilledCounter > 0)
 	{
 		mChilledCounter--;
@@ -4639,6 +4714,14 @@ void Zombie::UpdatePlaying()
 			RemoveButter();
 		}
 	}
+	else if (mButterStunImmuneTimer > 0)
+	{
+		mButterStunImmuneTimer--;
+	}
+	if (mNewspaperCcImmuneTimer > 0)
+	{
+		mNewspaperCcImmuneTimer--;
+	}
 
 	if (mZombiePhase == ZombiePhase::PHASE_RISING_FROM_GRAVE)
 	{
@@ -4648,6 +4731,26 @@ void Zombie::UpdatePlaying()
 
 	if (!IsImmobilizied())
 	{
+		if (mPostArmorLungeTimer > 0)
+		{
+			mPostArmorLungeTimer--;
+		}
+		if (mDiggerSurfaceChewTimer > 0)
+		{
+			mDiggerSurfaceChewTimer--;
+		}
+		if (mLastBiteHasteTimer > 0)
+		{
+			mLastBiteHasteTimer--;
+		}
+		if (mDropSurgeTimer > 0)
+		{
+			mDropSurgeTimer--;
+		}
+		if (mClimbHasteTimer > 0)
+		{
+			mClimbHasteTimer--;
+		}
 		UpdateActions();
 		UpdateZombiePosition();
 		CheckIfPreyCaught();
@@ -5722,6 +5825,12 @@ void Zombie::DrawReanim(Graphics* g, const ZombieDrawPosition& theDrawPos, int t
 		aExtraAdditiveColor = aColorOverride;
 		aEnableExtraAdditiveDraw = true;
 	}
+	else if (IsHeavyEnraged())
+	{
+		aColorOverride = Color(255, 190, 190, aFadeAlpha);
+		aExtraAdditiveColor = Color(72, 12, 16, 255);
+		aEnableExtraAdditiveDraw = true;
+	}
 	if (mJustGotShotCounter > 0 && !IsBobsledTeamWithSled())
 	{
 		int aGrayness = mJustGotShotCounter * 10;
@@ -6345,6 +6454,7 @@ void Zombie::Draw(Graphics* g)
 	}
 
 	g->ClearClipRect();
+	DrawLevelBadge(g, aDrawPos);
 }
 
 bool Zombie::CanTargetPlant(Plant* thePlant, ZombieAttackType theAttackType)
@@ -7093,24 +7203,67 @@ void Zombie::EatPlant(Plant* thePlant)
 	if (mChilledCounter > 0 && mZombieAge % 2 == 1)
 		return;
 
+	float aBiteMult = LevelingSystem::GetZombieBiteDamageMult(mZombieLevel);
+	if (mLastBiteHasteTimer > 0)
+	{
+		aBiteMult *= LevelingSystem::GetZombieLastBiteChewMult(mZombieLevel);
+	}
+	if (mPostVaultBitesLeft > 0)
+	{
+		aBiteMult *= LevelingSystem::GetZombiePostVaultBiteMult(mZombieLevel);
+		mPostVaultBitesLeft--;
+	}
+	if (mDiggerSurfaceChewTimer > 0)
+	{
+		aBiteMult *= LevelingSystem::GetZombieDiggerSurfaceChewMult(mZombieLevel);
+	}
+
+	int aBiteDmg = DAMAGE_PER_EAT;
+	if (aBiteMult != 1.0f)
+	{
+		const int aScaledHundredths = static_cast<int>(std::lround(static_cast<float>(DAMAGE_PER_EAT) * aBiteMult * 100.0f));
+		mChewDmgAccum += aScaledHundredths;
+		aBiteDmg = mChewDmgAccum / 100;
+		mChewDmgAccum %= 100;
+		if (aBiteDmg <= 0)
+		{
+			aBiteDmg = 1;
+		}
+	}
+
 	if (mApp->IsIZombieLevel() && thePlant->mSeedType == SeedType::SEED_SUNFLOWER)
 	{
 		int aStageBeforeChew = thePlant->mPlantHealth / 40;
-		int aStageAfterChew = (thePlant->mPlantHealth - DAMAGE_PER_EAT) / 40;
-		if (aStageAfterChew < aStageBeforeChew || thePlant->mPlantHealth - DAMAGE_PER_EAT <= 0)  // if this chew lowers the plant's health by at least one stage
+		int aStageAfterChew = (thePlant->mPlantHealth - aBiteDmg) / 40;
+		if (aStageAfterChew < aStageBeforeChew || thePlant->mPlantHealth - aBiteDmg <= 0)  // if this chew lowers the plant's health by at least one stage
 		{
 			mBoard->AddCoin(thePlant->mX, thePlant->mY, CoinType::COIN_SUN, CoinMotion::COIN_MOTION_FROM_PLANT);
 		}
 	}
 
-	thePlant->mPlantHealth -= DAMAGE_PER_EAT;
+	if (mBoard && mBoard->IsPlantLevelingActive() &&
+		(thePlant->mSeedType == SeedType::SEED_LILYPAD || thePlant->mSeedType == SeedType::SEED_FLOWERPOT))
+	{
+		float aCarrierMult = LevelingSystem::GetCarrierChewTakenMult(thePlant->mPlantLevel);
+		if (aCarrierMult < 0.999f)
+		{
+			aBiteDmg = std::max(1, static_cast<int>(std::lround(static_cast<float>(aBiteDmg) * aCarrierMult)));
+		}
+	}
+	int aPrevHealth = thePlant->mPlantHealth;
+	thePlant->mPlantHealth -= aBiteDmg;
 	thePlant->mRecentlyEatenCountdown = 50;
 	if (mApp->IsIZombieLevel() && mJustGotShotCounter < -500)
 	{
 		if (thePlant->mSeedType == SeedType::SEED_WALLNUT || thePlant->mSeedType == SeedType::SEED_TALLNUT || thePlant->mSeedType == SeedType::SEED_PUMPKINSHELL)
 		{
-			thePlant->mPlantHealth -= DAMAGE_PER_EAT;
+			thePlant->mPlantHealth -= aBiteDmg;
 		}
+	}
+	int aActualDmg = aPrevHealth - std::max(0, thePlant->mPlantHealth);
+	if (aActualDmg > 0)
+	{
+		thePlant->GrantTankDamageXp(aActualDmg);
 	}
 
 	if (thePlant->mPlantHealth <= 0)
@@ -7525,7 +7678,7 @@ void Zombie::StopZombieSound()
 
 void Zombie::ApplyChill(bool theIsIceTrap)
 {
-	if (!CanBeChilled())
+	if (!CanBeChilled() || mNewspaperCcImmuneTimer > 0)
 		return;
 
 	if (mChilledCounter == 0)
@@ -7588,6 +7741,10 @@ void Zombie::DropShield(unsigned int theDamageFlags)
 			mApp->PlayFoley(FoleyType::FOLEY_NEWSPAPER_RIP);
 			AddAttachedReanim(-11, 0, ReanimationType::REANIM_ZOMBIE_SURPRISE);
 		}
+		if (!TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_DOESNT_LEAVE_BODY)) && mZombieLevel >= 5)
+		{
+			mNewspaperCcImmuneTimer = LevelingSystem::GetZombieNewspaperCcImmuneCs(mZombieLevel);
+		}
 	}
 	else if (mShieldType == ShieldType::SHIELDTYPE_LADDER)
 	{
@@ -7599,6 +7756,13 @@ void Zombie::DropShield(unsigned int theDamageFlags)
 			PvzpParticleSystem* aParticle = mApp->AddPvzpParticle(aPosX, aPosY, mRenderOrder + 1, ParticleEffect::PARTICLE_ZOMBIE_LADDER);
 			OverrideParticleScale(aParticle);
 		}
+	}
+
+	if (mZombieLevel >= 5 && !mArmorBreakLungeTriggered && !TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_DOESNT_LEAVE_BODY)) &&
+		!IsDeadOrDying() && LevelingSystem::GetZombieGrowthFamily(mZombieType) == LevelingSystem::ZombieGrowthFamily::ARMORED)
+	{
+		mArmorBreakLungeTriggered = true;
+		mPostArmorLungeTimer = LevelingSystem::GetZombieArmorBreakLungeCs(mZombieLevel);
 	}
 
 	mShieldType = ShieldType::SHIELDTYPE_NONE;
@@ -7716,6 +7880,13 @@ void Zombie::DropHelm(unsigned int theDamageFlags)
 	{
 		PvzpParticleSystem* aParticle = mApp->AddPvzpParticle(aPosX, aPosY, mRenderOrder + 1, aEffect);
 		OverrideParticleScale(aParticle);
+	}
+
+	if (mZombieLevel >= 5 && !mArmorBreakLungeTriggered && !TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_DOESNT_LEAVE_BODY)) &&
+		!IsDeadOrDying() && LevelingSystem::GetZombieGrowthFamily(mZombieType) == LevelingSystem::ZombieGrowthFamily::ARMORED)
+	{
+		mArmorBreakLungeTriggered = true;
+		mPostArmorLungeTimer = LevelingSystem::GetZombieArmorBreakLungeCs(mZombieLevel);
 	}
 
 	mHelmType = HelmType::HELMTYPE_NONE;
@@ -7980,6 +8151,32 @@ void Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags)
 		return;
 
 	int aDamageRemaining = theDamage;
+	const bool aIsInstantOrAsh = (theDamage >= 1000) || TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_DOESNT_LEAVE_BODY));
+	const bool aHadScreenDoor = (mZombieType == ZombieType::ZOMBIE_DOOR && mShieldType == ShieldType::SHIELDTYPE_DOOR && mShieldHealth > 0);
+	const bool aHasIntactArmor = (mHelmType != HelmType::HELMTYPE_NONE && mHelmHealth > 0) ||
+		(mShieldType != ShieldType::SHIELDTYPE_NONE && mShieldHealth > 0);
+
+	// Zero % max-HP single-hit damage caps: instants (1800) always deal full uncapped damage.
+	if (!aIsInstantOrAsh && aDamageRemaining > 1)
+	{
+		if (mZombieType == ZombieType::ZOMBIE_BUNGEE && mZombieLevel >= 5 &&
+			(mZombiePhase == ZombiePhase::PHASE_BUNGEE_DIVING || mZombiePhase == ZombiePhase::PHASE_BUNGEE_DIVING_SCREAMING))
+		{
+			aDamageRemaining = std::max(1, static_cast<int>(std::lround(
+				static_cast<float>(aDamageRemaining) * LevelingSystem::GetZombieBungeeDescendDmgTakenMult(mZombieLevel))));
+		}
+		else if (mZombieLevel >= 3 && aHasIntactArmor &&
+			!TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_BYPASSES_SHIELD)) &&
+			!TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_HITS_SHIELD_AND_BODY)) &&
+			!TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_SPIKE)))
+		{
+			const float aArmorMult = LevelingSystem::GetZombieArmoredDirectDmgTakenMult(mZombieType, mZombieLevel, true);
+			if (aArmorMult != 1.0f)
+			{
+				aDamageRemaining = std::max(1, static_cast<int>(std::lround(static_cast<float>(aDamageRemaining) * aArmorMult)));
+			}
+		}
+	}
 
 	if (IsFlying())
 	{
@@ -7990,7 +8187,15 @@ void Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags)
 		aDamageRemaining = TakeShieldDamage(aDamageRemaining, theDamageFlags);
 		if (TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_HITS_SHIELD_AND_BODY)))
 		{
-			aDamageRemaining = theDamage;
+			if (aHadScreenDoor && mZombieLevel >= 5 && !aIsInstantOrAsh && theDamage > 1)
+			{
+				aDamageRemaining = std::max(1, static_cast<int>(std::lround(
+					static_cast<float>(theDamage) * LevelingSystem::GetZombieScreenDoorSplashBleedMult(mZombieLevel))));
+			}
+			else
+			{
+				aDamageRemaining = theDamage;
+			}
 		}
 	}
 	if (aDamageRemaining > 0 && mHelmType != HelmType::HELMTYPE_NONE)
@@ -8391,6 +8596,12 @@ void Zombie::RemoveIceTrap()
 
 void Zombie::HitIceTrap()
 {
+	if (mNewspaperCcImmuneTimer > 0)
+	{
+		TakeDamage(20, 1U);
+		return;
+	}
+
 	bool cold = false;
 	if (mChilledCounter > 0 || mIceTrapCounter != 0)
 	{
@@ -8523,7 +8734,7 @@ void Zombie::RemoveButter()
 
 void Zombie::ApplyButter()
 {
-	if (!mHasHead || !CanBeFrozen())
+	if (!mHasHead || !CanBeFrozen() || mNewspaperCcImmuneTimer > 0)
 		return;
 
 	if (mZombieType == ZombieType::ZOMBIE_ZAMBONI || mZombieType == ZombieType::ZOMBIE_BOSS || IsTangleKelpTarget() || IsBobsledTeamWithSled() || IsFlying())
@@ -10694,4 +10905,269 @@ void Zombie::SetupWaterTrack(const char* theTrackName)
 	aTrackInstance->mIgnoreExtraAdditiveColor = true;
 	aTrackInstance->mIgnoreColorOverride = true;
 	aTrackInstance->mIgnoreClipRect = true;
+}
+
+void Zombie::ApplyZombieLevel(uint8_t theLevel)
+{
+	const int aMaxLv = LevelingSystem::GetZombieMaxAllowedLevel(mZombieType);
+	int aTargetLv = std::clamp(static_cast<int>(theLevel), 1, aMaxLv);
+	if (mApp && mApp->IsIZombieLevel())
+	{
+		aTargetLv = 1;
+	}
+
+	const int aOldLv = std::clamp(static_cast<int>(mZombieLevel), 1, aMaxLv);
+	const uint8_t aNewLv = static_cast<uint8_t>(aTargetLv);
+	if (aNewLv == static_cast<uint8_t>(aOldLv))
+	{
+		mZombieLevel = aNewLv;
+		return;
+	}
+
+	const float aOldBodyMult = LevelingSystem::GetZombieBodyHealthMult(aOldLv);
+	const float aNewBodyMult = LevelingSystem::GetZombieBodyHealthMult(aNewLv);
+	if (mBodyMaxHealth > 0)
+	{
+		const int aPrevMax = mBodyMaxHealth;
+		const int aBaseMax = (aOldLv == 1) ? aPrevMax : std::max(1, static_cast<int>(std::lround(static_cast<float>(aPrevMax) / aOldBodyMult)));
+		const int aNewMax = std::max(1, static_cast<int>(std::lround(static_cast<float>(aBaseMax) * aNewBodyMult)));
+		mBodyMaxHealth = aNewMax;
+		if (mBodyHealth >= aPrevMax)
+		{
+			mBodyHealth = aNewMax;
+		}
+		else if (mBodyHealth > 0)
+		{
+			const float aRatio = static_cast<float>(mBodyHealth) / static_cast<float>(aPrevMax);
+			mBodyHealth = std::clamp(static_cast<int>(std::lround(static_cast<float>(aNewMax) * aRatio)), 1, aNewMax);
+		}
+	}
+
+	const float aOldArmorMult = LevelingSystem::GetZombieArmorHealthMult(aOldLv);
+	const float aNewArmorMult = LevelingSystem::GetZombieArmorHealthMult(aNewLv);
+	if (mHelmMaxHealth > 0)
+	{
+		const int aPrevMax = mHelmMaxHealth;
+		const int aBaseMax = (aOldLv == 1) ? aPrevMax : std::max(1, static_cast<int>(std::lround(static_cast<float>(aPrevMax) / aOldArmorMult)));
+		const int aNewMax = std::max(1, static_cast<int>(std::lround(static_cast<float>(aBaseMax) * aNewArmorMult)));
+		mHelmMaxHealth = aNewMax;
+		if (mHelmHealth >= aPrevMax)
+		{
+			mHelmHealth = aNewMax;
+		}
+		else if (mHelmHealth > 0)
+		{
+			const float aRatio = static_cast<float>(mHelmHealth) / static_cast<float>(aPrevMax);
+			mHelmHealth = std::clamp(static_cast<int>(std::lround(static_cast<float>(aNewMax) * aRatio)), 1, aNewMax);
+		}
+	}
+	if (mShieldMaxHealth > 0)
+	{
+		const int aPrevMax = mShieldMaxHealth;
+		const int aBaseMax = (aOldLv == 1) ? aPrevMax : std::max(1, static_cast<int>(std::lround(static_cast<float>(aPrevMax) / aOldArmorMult)));
+		const int aNewMax = std::max(1, static_cast<int>(std::lround(static_cast<float>(aBaseMax) * aNewArmorMult)));
+		mShieldMaxHealth = aNewMax;
+		if (mShieldHealth >= aPrevMax)
+		{
+			mShieldHealth = aNewMax;
+		}
+		else if (mShieldHealth > 0)
+		{
+			const float aRatio = static_cast<float>(mShieldHealth) / static_cast<float>(aPrevMax);
+			mShieldHealth = std::clamp(static_cast<int>(std::lround(static_cast<float>(aNewMax) * aRatio)), 1, aNewMax);
+		}
+	}
+
+	// ZOMBIE_BALLOON mFlyingHealth MUST remain locked at vanilla 20.
+	if (mZombieType == ZombieType::ZOMBIE_CATAPULT)
+	{
+		const int aAmmoDelta = LevelingSystem::GetZombieCatapultExtraBalls(aNewLv) - LevelingSystem::GetZombieCatapultExtraBalls(aOldLv);
+		mSummonCounter = std::max(0, mSummonCounter + aAmmoDelta);
+	}
+
+	mZombieLevel = aNewLv;
+	if (mApp && mBoard)
+	{
+		UpdateAnimSpeed();
+	}
+}
+
+void Zombie::AddFrostBuildup(int theAmount, int theFreezeCs, int theImmuneAfterCs)
+{
+	if (theAmount <= 0 || theFreezeCs <= 0)
+		return;
+	if (mDead || IsDeadOrDying() || mZombieType == ZombieType::ZOMBIE_BOSS || !CanBeFrozen())
+		return;
+	if (mIceTrapCounter > 0 || mFrostFreezeImmuneTimer > 0 || mNewspaperCcImmuneTimer > 0)
+		return;
+
+	mFrostBuildup = std::min(LevelingSystem::ZOMBIE_FROST_FREEZE_THRESHOLD, mFrostBuildup + theAmount);
+	if (mFrostBuildup < LevelingSystem::ZOMBIE_FROST_FREEZE_THRESHOLD)
+		return;
+
+	mFrostBuildup = 0;
+	ApplyChill(false);
+	mIceTrapCounter = std::max(mIceTrapCounter, theFreezeCs);
+	// Post-CC immunity counts down ONLY after mIceTrapCounter reaches 0 in UpdatePlaying().
+	mFrostFreezeImmuneTimer = std::max(0, theImmuneAfterCs);
+	StopZombieSound();
+	if (mZombieType == ZombieType::ZOMBIE_BALLOON)
+	{
+		BalloonPropellerHatSpin(false);
+	}
+	UpdateAnimSpeed();
+}
+
+bool Zombie::TryApplyButterStun(int theStunCs, int theImmuneAfterCs)
+{
+	if (theStunCs <= 0)
+		return false;
+	if (mDead || IsDeadOrDying() || !mHasHead || !CanBeFrozen())
+		return false;
+	if (mZombieType == ZombieType::ZOMBIE_ZAMBONI || mZombieType == ZombieType::ZOMBIE_BOSS ||
+		IsTangleKelpTarget() || IsBobsledTeamWithSled() || IsFlying())
+		return false;
+	if (mButterStunImmuneTimer > 0 || mNewspaperCcImmuneTimer > 0)
+		return false;
+
+	const int aPrevButter = mButteredCounter;
+	ApplyButter();
+	if (mButteredCounter <= 0)
+		return false;
+
+	mButteredCounter = std::max(aPrevButter, theStunCs);
+	// Post-CC immunity counts down ONLY after mButteredCounter reaches 0 in UpdatePlaying().
+	mButterStunImmuneTimer = std::max(0, theImmuneAfterCs);
+	return true;
+}
+
+float Zombie::GetActiveChillSpeedFactor()
+{
+	return LevelingSystem::GetZombieChillSpeedFactor(mZombieType, mZombieLevel);
+}
+
+bool Zombie::HasNearbyFlagAura()
+{
+	if (!mBoard || !IsOnBoard())
+		return false;
+
+	for (Zombie* aOther : mBoard->mZombies)
+	{
+		if (!aOther || aOther->mDead || aOther->mZombieType != ZombieType::ZOMBIE_FLAG)
+			continue;
+		if (aOther->mZombieLevel < 3 || !aOther->mHasObject || !aOther->mHasHead || aOther->IsDeadOrDying())
+			continue;
+		if (aOther->mMindControlled != mMindControlled)
+			continue;
+		if (std::abs(aOther->mRow - mRow) <= 1 && std::abs(aOther->mPosX - mPosX) <= 80.0f)
+			return true;
+	}
+	return false;
+}
+
+bool Zombie::IsHeavyEnraged()
+{
+	if (mZombieLevel < 5)
+		return false;
+	if (mZombieType != ZombieType::ZOMBIE_GARGANTUAR && mZombieType != ZombieType::ZOMBIE_REDEYE_GARGANTUAR)
+		return false;
+	if (mBodyMaxHealth <= 0 || mBodyHealth <= 0 || IsDeadOrDying())
+		return false;
+	return static_cast<float>(mBodyHealth) < static_cast<float>(mBodyMaxHealth) * LevelingSystem::GetZombieHeavyEnrageHpThreshold();
+}
+
+float Zombie::GetTraitSpeedMultiplier()
+{
+	float aMult = LevelingSystem::GetZombieSpeedMult(mZombieLevel);
+	if (mZombieType == ZombieType::ZOMBIE_BALLOON && mZombiePhase == ZombiePhase::PHASE_BALLOON_FLYING)
+	{
+		aMult *= LevelingSystem::GetZombieDisruptorSpeedMult(mZombieType, mZombieLevel);
+	}
+	else if (mZombieType == ZombieType::ZOMBIE_DIGGER && mZombiePhase == ZombiePhase::PHASE_DIGGER_TUNNELING)
+	{
+		aMult *= LevelingSystem::GetZombieDisruptorSpeedMult(mZombieType, mZombieLevel);
+	}
+	else if (mZombieType == ZombieType::ZOMBIE_LADDER && mZombiePhase == ZombiePhase::PHASE_LADDER_CARRYING)
+	{
+		aMult *= LevelingSystem::GetZombieDisruptorSpeedMult(mZombieType, mZombieLevel);
+	}
+	else if (mZombieType == ZombieType::ZOMBIE_NEWSPAPER && mZombiePhase == ZombiePhase::PHASE_NEWSPAPER_MAD)
+	{
+		aMult *= LevelingSystem::GetZombieNewspaperEnrageSpeedMult(mZombieLevel);
+	}
+	else if (mZombiePhase == ZombiePhase::PHASE_POLEVAULTER_PRE_VAULT ||
+		mZombiePhase == ZombiePhase::PHASE_DOLPHIN_RIDING ||
+		IsBouncingPogo())
+	{
+		aMult *= LevelingSystem::GetZombieVaultSpeedMult(mZombieLevel);
+	}
+
+	if (mPostArmorLungeTimer > 0)
+	{
+		aMult *= LevelingSystem::GetZombieArmorBreakLungeSpeedMult(mZombieLevel);
+	}
+	if (mDropSurgeTimer > 0)
+	{
+		aMult *= 1.10f;
+	}
+	if (mClimbHasteTimer > 0)
+	{
+		aMult *= 1.06f;
+	}
+	if (HasNearbyFlagAura())
+	{
+		aMult *= LevelingSystem::GetZombieFlagAuraSpeedMult(3);
+	}
+	if (IsHeavyEnraged())
+	{
+		aMult *= LevelingSystem::GetZombieHeavyEnrageSpeedMult(mZombieLevel);
+	}
+	return aMult;
+}
+
+void Zombie::DrawLevelBadge(Graphics* g, const ZombieDrawPosition& theDrawPos)
+{
+	if (!g || !mBoard || !IsOnBoard() || mDead || IsDeadOrDying())
+		return;
+	if (mZombieLevel < 2 || mZombieType == ZombieType::ZOMBIE_BOSS)
+		return;
+	if (!mBoard->ShouldShowCombatStats() || !Sexy::FONT_PICO129)
+		return;
+	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_INVISIGHOUL && mFromWave != Zombie::ZOMBIE_WAVE_UI)
+		return;
+	if (mZombiePhase == ZombiePhase::PHASE_RISING_FROM_GRAVE ||
+		mZombiePhase == ZombiePhase::PHASE_DIGGER_TUNNELING ||
+		mZombiePhase == ZombiePhase::PHASE_DIGGER_TUNNELING_PAUSE_WITHOUT_AXE ||
+		mZombiePhase == ZombiePhase::PHASE_ZOMBIE_BURNED ||
+		mZombiePhase == ZombiePhase::PHASE_ZOMBIE_MOWERED ||
+		mZombieHeight == ZombieHeight::HEIGHT_GETTING_BUNGEE_DROPPED)
+		return;
+	if (mRelatedZombieID != ZombieID::ZOMBIEID_NULL && IsBobsledTeamWithSled())
+		return;
+
+	const int aRectX = IsWalkingBackwards() ? (mWidth - mZombieRect.mX - mZombieRect.mWidth) : mZombieRect.mX;
+	constexpr int aPillW = 20;
+	constexpr int aPillH = 11;
+	const int aPillX = aRectX + (mZombieRect.mWidth - aPillW) / 2;
+	const int aPillY = static_cast<int>(theDrawPos.mBodyY) + mZombieRect.mY - 14;
+
+	const Color aFill = LevelingSystem::GetLevelBadgeColor(mZombieLevel, true);
+	const Color aBorder = LevelingSystem::GetLevelBadgeBorderColor(mZombieLevel, true);
+	const Color aFillBottom(
+		std::max(0, aFill.mRed - 28),
+		std::max(0, aFill.mGreen - 28),
+		std::max(0, aFill.mBlue - 28),
+		aFill.mAlpha);
+
+	GraphicsStateGuard aStateGuard(*g);
+	LevelingVfx::DrawRoundedPanel(g, aPillX, aPillY, aPillW, aPillH, 3, aFill, aFillBottom, aBorder, Color(255, 255, 255, 36));
+	const std::string aLabel = std::format("L{}", mZombieLevel);
+	PvzpDrawString(
+		g,
+		aLabel,
+		aPillX + aPillW / 2,
+		aPillY + Sexy::FONT_PICO129->GetAscent(),
+		Sexy::FONT_PICO129,
+		Color(255, 248, 240, 255),
+		DrawStringJustification::DS_ALIGN_CENTER);
 }

@@ -31,10 +31,101 @@
 #include "../PvzpLib/PvzpDebug.h"
 #include "../PvzpLib/Reanimator.h"
 #include "../PvzpLib/Attachment.h"
+#include "System/LevelingSystem.h"
+#include "System/LevelingVfx.h"
 #include "Widget/AchievementsScreen.h"
 #include <algorithm>
+#include <cmath>
+#include <vector>
 #include "../PvzpLib/PvzpCommon.h"
 #include "graphics/Graphics.h"
+
+namespace
+{
+struct CobTargetSnapshot
+{
+	ZombieID mID;
+	int mHpBefore;
+};
+
+int GetTotalZombieHp(const Zombie* theZombie)
+{
+	if (!theZombie)
+		return 0;
+
+	return std::max(0, static_cast<int>(theZombie->mBodyHealth)) +
+		std::max(0, static_cast<int>(theZombie->mHelmHealth)) +
+		std::max(0, static_cast<int>(theZombie->mShieldHealth)) +
+		std::max(0, static_cast<int>(theZombie->mFlyingHealth));
+}
+
+bool IsHeavyButterTarget(const Zombie* theZombie)
+{
+	if (!theZombie)
+		return false;
+	return theZombie->mZombieType == ZombieType::ZOMBIE_GARGANTUAR ||
+		theZombie->mZombieType == ZombieType::ZOMBIE_REDEYE_GARGANTUAR ||
+		theZombie->mZombieType == ZombieType::ZOMBIE_ZAMBONI;
+}
+
+int ScaleProjectileDamageForLevel(const Projectile* theProj, int theBaseDamage, float theExtraTraitMult = 1.0f)
+{
+	if (!theProj || !theProj->mBoard || !theProj->mBoard->IsPlantLevelingActive())
+		return theBaseDamage;
+	if (theProj->mProjectileType == ProjectileType::PROJECTILE_ZOMBIE_PEA ||
+		theProj->mProjectileType == ProjectileType::PROJECTILE_BASKETBALL ||
+		theProj->mProjectileType == ProjectileType::PROJECTILE_COBBIG)
+		return theBaseDamage;
+
+	const auto aFusion = static_cast<LevelingSystem::PlantFusionType>(theProj->mSourceFusionType);
+	SeedType aEffSeed = theProj->mSourceSeedType;
+	if (aEffSeed == SeedType::SEED_NONE && theProj->mSourcePlantID != PlantID::PLANTID_NULL)
+	{
+		if (Plant* aSrc = theProj->mBoard->mPlants.DataArrayTryToGet(static_cast<unsigned int>(theProj->mSourcePlantID)))
+		{
+			aEffSeed = (aSrc->mSeedType == SeedType::SEED_IMITATER && aSrc->mImitaterType != SeedType::SEED_NONE)
+				? aSrc->mImitaterType
+				: aSrc->mSeedType;
+		}
+	}
+	if (aEffSeed == SeedType::SEED_NONE)
+		aEffSeed = SeedType::SEED_PEASHOOTER;
+
+	const float aLvMult = (theProj->mSourcePlantLevel > 1)
+		? LevelingSystem::GetPlantDamageMultForSeed(aEffSeed, theProj->mSourcePlantLevel, aFusion)
+		: 1.0f;
+	const float aTotalMult = aLvMult * theProj->mDamageTraitMult * theExtraTraitMult;
+	if (aTotalMult == 1.0f)
+		return theBaseDamage;
+
+	return std::max(1, static_cast<int>(std::lround(static_cast<float>(theBaseDamage) * aTotalMult)));
+}
+
+void AwardProjectileHitXp(Projectile* theProj, Zombie* theZombie, int theHpBefore, bool theWasAlive, bool theIsSecondary = false)
+{
+	if (!theProj || !theProj->mBoard || !theProj->mBoard->IsPlantLevelingActive())
+		return;
+	if (!theZombie || theProj->mSourcePlantID == PlantID::PLANTID_NULL)
+		return;
+
+	Plant* aSrc = theProj->mBoard->mPlants.DataArrayTryToGet(static_cast<unsigned int>(theProj->mSourcePlantID));
+	if (!aSrc || aSrc->mDead)
+		return;
+
+	const int aActualDmg = std::max(0, theHpBefore - GetTotalZombieHp(theZombie));
+	if (aActualDmg > 0)
+	{
+		aSrc->GrantCappedDamageXp(aActualDmg, theIsSecondary || theProj->mIsSecondaryVolleyShot);
+	}
+	if (theWasAlive && theZombie->IsDeadOrDying())
+	{
+		const int aKillXp = LevelingSystem::GetZombieKillBonusXp(
+			theZombie->mZombieType,
+			GetZombieDefinition(theZombie->mZombieType).mZombieValue);
+		aSrc->GrantLevelXp(aKillXp);
+	}
+}
+} // namespace
 
 constinit const ProjectileDefinition gProjectileDefinition[] = {
 	{ .mProjectileType = ProjectileType::PROJECTILE_PEA, .mImageRow = 0, .mDamage = 20 },
@@ -85,6 +176,30 @@ void Projectile::ProjectileInitialize(int theX, int theY, int theRenderOrder, in
 	mAttachmentID = AttachmentID::ATTACHMENTID_NULL;
 	mCobTargetRow = 0;
 	mTargetZombieID = ZombieID::ZOMBIEID_NULL;
+	mSourcePlantID = PlantID::PLANTID_NULL;
+	mSourcePlantLevel = 1;
+	mSourceSeedType = SeedType::SEED_NONE;
+	mSourceFusionType = 0;
+	mTorchwoodLevel = 0;
+	mDamageTraitMult = 1.0f;
+	mFrostBuildupOnHit = 0;
+	mFrostFreezeCs = 0;
+	mFrostImmuneCs = 0;
+	mChillDurationCs = 0;
+	mButterStunCs = 0;
+	mButterStunHeavyCs = 0;
+	mButterImmuneCs = 0;
+	mButterImmuneHeavyCs = 0;
+	mButterGloomProjectile = false;
+	mIsSecondaryVolleyShot = false;
+	mMiniFrostSplash = false;
+	mV2VisualSprite = 0;
+	mTriFrostMother = false;
+	mTriFrostSplitChild = false;
+	mApplyIceButterStun = false;
+	mCustomBaseDamage = 0;
+	mCustomSplashDamage = 0;
+	mSplitSourceVolley = 0;
 	mOnHighGround = mBoard->mGridSquareType[aGridX][theRow] == GridSquareType::GRIDSQUARE_HIGH_GROUND;
 	if (mBoard->StageHasRoof() && theX < 480)
 	{
@@ -292,7 +407,8 @@ void Projectile::CheckForCollision()
 		return;
 	}
 
-	if (mProjectileType == ProjectileType::PROJECTILE_STAR && (mPosY > 600.0f || mPosY < 40.0f))
+	if ((mProjectileType == ProjectileType::PROJECTILE_STAR && (mPosY > 600.0f || mPosY < 40.0f)) ||
+		(mButterGloomProjectile && (mPosY > 640.0f || mPosY < -40.0f)))
 	{
 		Die();
 		return;
@@ -315,6 +431,7 @@ void Projectile::CheckForCollision()
 		{
 			const ProjectileDefinition& aProjectileDef = GetProjectileDef();
 			aPlant->mPlantHealth -= aProjectileDef.mDamage;
+			aPlant->GrantTankDamageXp(aProjectileDef.mDamage);
 			aPlant->mEatenFlashCountdown = std::max(aPlant->mEatenFlashCountdown, 25);
 
 			mApp->PlayFoley(FoleyType::FOLEY_SPLAT);
@@ -338,7 +455,7 @@ void Projectile::CheckForCollision()
 
 bool Projectile::CantHitHighGround()
 {
-	if (mMotionType == ProjectileMotion::MOTION_BACKWARDS || mMotionType == ProjectileMotion::MOTION_HOMING)
+	if (mMotionType == ProjectileMotion::MOTION_BACKWARDS || mMotionType == ProjectileMotion::MOTION_HOMING || mButterGloomProjectile)
 		return false;
 
 	return (
@@ -474,20 +591,40 @@ void Projectile::DoSplashDamage(Zombie* theZombie)
 		}
 	}
 
-	int aOriginalDamage = aProjectileDef.mDamage;
-	int aSplashDamage = aProjectileDef.mDamage / 3;
+	const bool aLevelingActive = mBoard && mBoard->IsPlantLevelingActive();
+	const int aBaseDirect = (mCustomBaseDamage > 0) ? mCustomBaseDamage : aProjectileDef.mDamage;
+	int aOriginalDamage = ScaleProjectileDamageForLevel(this, aBaseDirect);
+	int aSplashDamage = (mCustomSplashDamage > 0)
+		? ScaleProjectileDamageForLevel(this, mCustomSplashDamage)
+		: (aOriginalDamage / 3);
+	if (aLevelingActive && mCustomSplashDamage <= 0)
+	{
+		if (mProjectileType == ProjectileType::PROJECTILE_FIREBALL && mTorchwoodLevel >= 3)
+		{
+			const float aRatio = LevelingSystem::GetTorchwoodSplashRatio(mTorchwoodLevel);
+			aSplashDamage = std::max(1, static_cast<int>(std::lround(static_cast<float>(aOriginalDamage) * aRatio)));
+		}
+		else if ((mProjectileType == ProjectileType::PROJECTILE_MELON || mProjectileType == ProjectileType::PROJECTILE_WINTERMELON) &&
+			mSourcePlantLevel >= 3)
+		{
+			const float aRatio = LevelingSystem::GetMelonSplashRatio(mSourcePlantLevel);
+			aSplashDamage = std::max(1, static_cast<int>(std::lround(static_cast<float>(aOriginalDamage) * aRatio)));
+		}
+	}
 	int aMaxSplashDamageAmount = aOriginalDamage * 7;
 	if (mProjectileType == ProjectileType::PROJECTILE_FIREBALL)
 	{
 		aMaxSplashDamageAmount = aOriginalDamage;
 	}
 	int aSplashDamageAmount = aSplashDamage * aZombiesGetSplashed;
-	if (aSplashDamageAmount > aMaxSplashDamageAmount)
+	if (aSplashDamageAmount > aMaxSplashDamageAmount && aZombiesGetSplashed > 0)
 	{
-		//aSplashDamage *= aMaxSplashDamageAmount / aSplashDamage;
-		aSplashDamage = aOriginalDamage * aMaxSplashDamageAmount / (aSplashDamageAmount * 3);
-		aSplashDamage = std::max(aSplashDamage, 1);
+		aSplashDamage = std::max(1, aMaxSplashDamageAmount / aZombiesGetSplashed);
 	}
+
+	const bool aIsMelon = (mProjectileType == ProjectileType::PROJECTILE_MELON || mProjectileType == ProjectileType::PROJECTILE_WINTERMELON);
+	const auto aFusion = static_cast<LevelingSystem::PlantFusionType>(mSourceFusionType);
+	const bool aCanCoreCrack = aLevelingActive && aIsMelon && !LevelingSystem::IsV2Fusion(aFusion) && mSourcePlantLevel >= 5;
 
 	for (Zombie* aZombie : mBoard->mZombies)
 	{
@@ -495,15 +632,36 @@ void Projectile::DoSplashDamage(Zombie* theZombie)
 			continue;
 		if (IsZombieHitBySplash(aZombie))
 		{
+			const int aHpBefore = GetTotalZombieHp(aZombie);
+			const bool aWasAlive = !aZombie->IsDeadOrDying();
 			unsigned int aDamageFlags = GetDamageFlags(aZombie);
 			if (aZombie == theZombie)
 			{
-				aZombie->TakeDamage(aOriginalDamage, aDamageFlags);
+				int aDirectDmg = aOriginalDamage;
+				if (aCanCoreCrack && aZombie->mBodyMaxHealth >= 850)
+				{
+					aDirectDmg = ScaleProjectileDamageForLevel(
+						this, aBaseDirect, LevelingSystem::GetMelonHeavyDirectBonusMult(mSourcePlantLevel));
+				}
+				aZombie->TakeDamage(aDirectDmg, aDamageFlags);
+				if (mProjectileType == ProjectileType::PROJECTILE_WINTERMELON && mFrostBuildupOnHit > 0 && !aZombie->IsDeadOrDying())
+				{
+					aZombie->AddFrostBuildup(mFrostBuildupOnHit, mFrostFreezeCs, mFrostImmuneCs);
+				}
 			}
 			else
 			{
 				aZombie->TakeDamage(aSplashDamage, aDamageFlags);
 			}
+			if (mProjectileType == ProjectileType::PROJECTILE_WINTERMELON && mChillDurationCs > 1000 && aZombie->CanBeChilled())
+			{
+				if (aZombie->mChilledCounter < mChillDurationCs)
+				{
+					aZombie->mChilledCounter = mChillDurationCs;
+					aZombie->UpdateAnimSpeed();
+				}
+			}
+			AwardProjectileHitXp(this, aZombie, aHpBefore, aWasAlive, aZombie != theZombie);
 		}
 	}
 }
@@ -531,6 +689,10 @@ void Projectile::UpdateLobMotion()
 	mPosZ += mVelZ;
 
 	bool isRising = mVelZ < 0.0f;
+	if (mTriFrostSplitChild && (isRising || mProjectileAge < 12))
+	{
+		return;
+	}
 	if (isRising && (mProjectileType == ProjectileType::PROJECTILE_BASKETBALL || mProjectileType == ProjectileType::PROJECTILE_COBBIG))
 	{
 		return;
@@ -606,6 +768,32 @@ void Projectile::UpdateLobMotion()
 				mApp->PlayFoley(FoleyType::FOLEY_SPLAT);
 				int aRenderPosition = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, 1);
 				mApp->AddPvzpParticle(mPosX + 20.0f, mPosY + 20.0f, aRenderPosition, ParticleEffect::PARTICLE_UMBRELLA_REFLECT);
+				if (mBoard->IsPlantLevelingActive())
+				{
+					aUmbrellaPlant->GrantLevelXp(LevelingSystem::UMBRELLA_DEFLECT_XP);
+					const int aHeal = LevelingSystem::GetUmbrellaDeflectHeal(aUmbrellaPlant->mPlantLevel);
+					if (aHeal > 0)
+					{
+						aUmbrellaPlant->mPlantHealth = std::min(aUmbrellaPlant->mPlantMaxHealth, aUmbrellaPlant->mPlantHealth + aHeal);
+					}
+					const int aBounceDmg = LevelingSystem::GetUmbrellaBounceDamage(aUmbrellaPlant->mPlantLevel);
+					if (aBounceDmg > 0)
+					{
+						std::vector<Zombie*> aCandidates;
+						for (Zombie* aCand : mBoard->mZombies)
+						{
+							if (aCand && !aCand->mDead && !aCand->IsDeadOrDying() && !aCand->mMindControlled && aCand->mPosX <= BOARD_WIDTH)
+							{
+								aCandidates.push_back(aCand);
+							}
+						}
+						if (!aCandidates.empty())
+						{
+							Zombie* aTarget = aCandidates[static_cast<size_t>(Sexy::Rand(static_cast<int>(aCandidates.size())))];
+							aTarget->TakeDamage(aBounceDmg, static_cast<unsigned int>(1U << DamageFlags::DAMAGE_BYPASSES_SHIELD));
+						}
+					}
+				}
 				Die();
 			}
 			else if (aUmbrellaPlant->mState != PlantState::STATE_UMBRELLA_TRIGGERED)
@@ -616,7 +804,9 @@ void Projectile::UpdateLobMotion()
 		}
 		else
 		{
-			aPlant->mPlantHealth -= GetProjectileDef().mDamage;
+			const int aDmg = GetProjectileDef().mDamage;
+			aPlant->mPlantHealth -= aDmg;
+			aPlant->GrantTankDamageXp(aDmg);
 			aPlant->mEatenFlashCountdown = std::max(aPlant->mEatenFlashCountdown, 25);
 			mApp->PlayFoley(FoleyType::FOLEY_SPLAT);
 			Die();
@@ -624,8 +814,31 @@ void Projectile::UpdateLobMotion()
 	}
 	else if (mProjectileType == ProjectileType::PROJECTILE_COBBIG)
 	{
+		std::vector<CobTargetSnapshot> aSnapshots;
+		const bool aTrackXp = mBoard->IsPlantLevelingActive() && mSourcePlantID != PlantID::PLANTID_NULL;
+		if (aTrackXp)
+		{
+			for (Zombie* aZ : mBoard->mZombies)
+			{
+				if (!aZ->mDead && !aZ->IsDeadOrDying())
+				{
+					aSnapshots.push_back({ mBoard->ZombieGetID(aZ), GetTotalZombieHp(aZ) });
+				}
+			}
+		}
 		int aBeforeGargantuarCount = mBoard->GetLiveGargantuarCount();
 		mBoard->KillAllZombiesInRadius(mRow, mPosX + 80, mPosY + 40, 115, 1, true, mDamageRangeFlags);
+		if (aTrackXp)
+		{
+			for (const CobTargetSnapshot& aSnap : aSnapshots)
+			{
+				Zombie* aZ = mBoard->ZombieTryToGet(aSnap.mID);
+				if (aZ)
+				{
+					AwardProjectileHitXp(this, aZ, aSnap.mHpBefore, true);
+				}
+			}
+		}
 		int aAfterGargantuarCount = mBoard->GetLiveGargantuarCount();
 		mBoard->mGargantuarsKillsByCornCob += aBeforeGargantuarCount - aAfterGargantuarCount;
 		if (mBoard->mGargantuarsKillsByCornCob >= 2)
@@ -837,8 +1050,117 @@ void Projectile::DoImpact(Zombie* theZombie)
 	}
 	else if (theZombie)
 	{
+		const int aHpBefore = GetTotalZombieHp(theZombie);
+		const bool aWasAlive = !theZombie->IsDeadOrDying();
+		const bool aWasChilledOrFrozen = (theZombie->mChilledCounter > 0 || theZombie->mIceTrapCounter > 0);
 		unsigned int aDamageFlags = GetDamageFlags(theZombie);
-		theZombie->TakeDamage(GetProjectileDef().mDamage, aDamageFlags);
+
+		float aCondMult = 1.0f;
+		int aFlatBonus = 0;
+		const auto aFusion = static_cast<LevelingSystem::PlantFusionType>(mSourceFusionType);
+		SeedType aEffSeed = mSourceSeedType;
+		Plant* aSrc = (mSourcePlantID != PlantID::PLANTID_NULL)
+			? mBoard->mPlants.DataArrayTryToGet(static_cast<unsigned int>(mSourcePlantID))
+			: nullptr;
+		if (aEffSeed == SeedType::SEED_NONE && aSrc)
+		{
+			aEffSeed = (aSrc->mSeedType == SeedType::SEED_IMITATER && aSrc->mImitaterType != SeedType::SEED_NONE)
+				? aSrc->mImitaterType
+				: aSrc->mSeedType;
+		}
+
+		if (mBoard && mBoard->IsPlantLevelingActive() && mSourcePlantLevel >= 5)
+		{
+			const auto aSub = LevelingSystem::GetPlantGrowthSubClass(aEffSeed, aFusion);
+			if (aSub == LevelingSystem::PlantGrowthSubClass::PrecisionShooter && aSrc && !aSrc->mDead)
+			{
+				const int32_t aTargetId = static_cast<int32_t>(mBoard->ZombieGetID(theZombie));
+				if (aSrc->mLastTargetZombieID == aTargetId)
+				{
+					aSrc->mConsecutiveTargetHits++;
+				}
+				else
+				{
+					aSrc->mLastTargetZombieID = aTargetId;
+					aSrc->mConsecutiveTargetHits = 1;
+				}
+				if (aSrc->mConsecutiveTargetHits > 0 && (aSrc->mConsecutiveTargetHits % 3 == 0))
+				{
+					aFlatBonus += LevelingSystem::GetPrecisionFocusVolleyBonusDmg(aEffSeed, mSourcePlantLevel, theZombie->IsFlying());
+				}
+			}
+			else if (mProjectileType == ProjectileType::PROJECTILE_SNOWPEA && aWasChilledOrFrozen && aSrc && !aSrc->mDead)
+			{
+				aSrc->mShotCounter++;
+				if (aSrc->mShotCounter % 4 == 0)
+				{
+					aCondMult *= LevelingSystem::GetSnowPeaBrittleBonusMult(mSourcePlantLevel);
+				}
+			}
+			else if (aSub == LevelingSystem::PlantGrowthSubClass::DirectLobber && theZombie->mHelmHealth > 0)
+			{
+				aCondMult *= LevelingSystem::GetDirectLobArmorBonusMult(aEffSeed, mSourcePlantLevel);
+			}
+		}
+
+		const int aBaseDirect = (mCustomBaseDamage > 0) ? mCustomBaseDamage : GetProjectileDef().mDamage;
+		const int aDmg = ScaleProjectileDamageForLevel(this, aBaseDirect, aCondMult) + aFlatBonus;
+		theZombie->TakeDamage(aDmg, aDamageFlags);
+
+		if (mProjectileType == ProjectileType::PROJECTILE_SNOWPEA && mChillDurationCs > 1000 && theZombie->CanBeChilled())
+		{
+			if (theZombie->mChilledCounter < mChillDurationCs)
+			{
+				theZombie->mChilledCounter = mChillDurationCs;
+				theZombie->UpdateAnimSpeed();
+			}
+		}
+		if (mFrostBuildupOnHit > 0 && !theZombie->IsDeadOrDying())
+		{
+			theZombie->AddFrostBuildup(mFrostBuildupOnHit, mFrostFreezeCs, mFrostImmuneCs);
+		}
+		AwardProjectileHitXp(this, theZombie, aHpBefore, aWasAlive, false);
+
+		// Tri-Frost Pult Lv.5 Frost Cascade (20 frost splash) / Super Pult Lv.5 Harvest Splash (16 non-frost splash).
+		if (mMiniFrostSplash && mProjectileType == ProjectileType::PROJECTILE_CABBAGE)
+		{
+			const bool aIsFrostCascade =
+				static_cast<LevelingSystem::PlantFusionType>(mSourceFusionType) == LevelingSystem::PlantFusionType::FUSION_V2_TRIFROST_PULT;
+			const int aMiniDmg = (mCustomSplashDamage > 0)
+				? mCustomSplashDamage
+				: std::max(1, static_cast<int>(std::lround(static_cast<float>(aDmg) * 0.25f)));
+			Rect aMiniRect(mX - 40, mY - 20, mWidth + 80, mHeight + 40);
+			unsigned int aSplashFlags = 0U;
+			SetBit(aSplashFlags, static_cast<int>(DamageFlags::DAMAGE_HITS_SHIELD_AND_BODY), true);
+			if (aIsFrostCascade)
+			{
+				SetBit(aSplashFlags, static_cast<int>(DamageFlags::DAMAGE_FREEZE), true);
+			}
+			for (Zombie* aSplashZ : mBoard->mZombies)
+			{
+				if (!aSplashZ || aSplashZ->mDead || aSplashZ == theZombie)
+					continue;
+				const int aRowDiff = (aSplashZ->mZombieType == ZombieType::ZOMBIE_BOSS) ? 0 : (aSplashZ->mRow - mRow);
+				if (aRowDiff < -1 || aRowDiff > 1)
+					continue;
+				if (!aSplashZ->EffectedByDamage(static_cast<unsigned int>(mDamageRangeFlags)))
+					continue;
+				if (GetRectOverlap(aMiniRect, aSplashZ->GetZombieRect()) >= 0)
+				{
+					const int aSHpBefore = GetTotalZombieHp(aSplashZ);
+					const bool aSWasAlive = !aSplashZ->IsDeadOrDying();
+					aSplashZ->TakeDamage(aMiniDmg, aSplashFlags);
+					if (aIsFrostCascade && aSplashZ->CanBeChilled())
+						aSplashZ->ApplyChill(false);
+					AwardProjectileHitXp(this, aSplashZ, aSHpBefore, aSWasAlive, true);
+				}
+			}
+			mApp->AddPvzpParticle(
+				mPosX + 12.0f,
+				mPosY + 12.0f,
+				mRenderOrder + 1,
+				aIsFrostCascade ? ParticleEffect::PARTICLE_SNOWPEA_SPLAT : ParticleEffect::PARTICLE_CABBAGE_SPLAT);
+		}
 	}
 
 	float aLastPosX = mPosX - mVelX;
@@ -852,7 +1174,20 @@ void Projectile::DoImpact(Zombie* theZombie)
 		mApp->AddPvzpParticle(aLastPosX + 30.0f, aLastPosY + 30.0f, mRenderOrder + 1, ParticleEffect::PARTICLE_MELONSPLASH);
 		break;
 	case ProjectileType::PROJECTILE_WINTERMELON:
-		mApp->AddPvzpParticle(aLastPosX + 30.0f, aLastPosY + 30.0f, mRenderOrder + 1, ParticleEffect::PARTICLE_WINTERMELON);
+		if (mTriFrostMother)
+		{
+			// Mother impact uses pure icy-cyan SpawnTriFrostShatterBurst (no vanilla red-flesh watermelon chunks!).
+			mApp->AddPvzpParticle(aLastPosX + 22.0f, aLastPosY + 22.0f, mRenderOrder + 1, ParticleEffect::PARTICLE_SNOWPEA_PUFF);
+		}
+		else if (mTriFrostSplitChild)
+		{
+			mApp->AddPvzpParticle(aLastPosX + 20.0f, aLastPosY + 20.0f, mRenderOrder + 1, ParticleEffect::PARTICLE_SNOWPEA_PUFF);
+			mApp->AddPvzpParticle(aLastPosX + 20.0f, aLastPosY + 20.0f, mRenderOrder + 1, ParticleEffect::PARTICLE_SNOWPEA_SPLAT);
+		}
+		else
+		{
+			mApp->AddPvzpParticle(aLastPosX + 30.0f, aLastPosY + 30.0f, mRenderOrder + 1, ParticleEffect::PARTICLE_WINTERMELON);
+		}
 		break;
 	case ProjectileType::PROJECTILE_COBBIG:
 	{
@@ -890,18 +1225,37 @@ void Projectile::DoImpact(Zombie* theZombie)
 		aEffect = ParticleEffect::PARTICLE_PUFF_SPLAT;
 		break;
 	case ProjectileType::PROJECTILE_CABBAGE:
+	{
 		aSplatPosX = aLastPosX - 38.0f;
 		aSplatPosY = aLastPosY + 23.0f;
-		aEffect = ParticleEffect::PARTICLE_CABBAGE_SPLAT;
+		const bool aIsIceCabbage = mTriFrostSplitChild &&
+			static_cast<LevelingSystem::PlantFusionType>(mSourceFusionType) == LevelingSystem::PlantFusionType::FUSION_V2_TRIFROST_PULT;
+		aEffect = aIsIceCabbage ? ParticleEffect::PARTICLE_SNOWPEA_SPLAT : ParticleEffect::PARTICLE_CABBAGE_SPLAT;
 		break;
+	}
 	case ProjectileType::PROJECTILE_BUTTER:
 		aSplatPosX = aLastPosX - 20.0f;
 		aSplatPosY = aLastPosY + 63.0f;
+		if (mTriFrostSplitChild &&
+			static_cast<LevelingSystem::PlantFusionType>(mSourceFusionType) == LevelingSystem::PlantFusionType::FUSION_V2_TRIFROST_PULT)
+		{
+			mApp->AddPvzpParticle(aLastPosX + 16.0f, aLastPosY + 16.0f, mRenderOrder + 1, ParticleEffect::PARTICLE_SNOWPEA_PUFF);
+		}
 		aEffect = ParticleEffect::PARTICLE_BUTTER_SPLAT;
 
 		if (theZombie)
 		{
-			theZombie->ApplyButter();
+			if (mButterGloomProjectile || mApplyIceButterStun)
+			{
+				const bool aIsHeavy = IsHeavyButterTarget(theZombie);
+				theZombie->TryApplyButterStun(
+					aIsHeavy ? mButterStunHeavyCs : mButterStunCs,
+					aIsHeavy ? mButterImmuneHeavyCs : mButterImmuneCs);
+			}
+			else
+			{
+				theZombie->ApplyButter();
+			}
 		}
 		break;
 	default:
@@ -936,7 +1290,184 @@ void Projectile::DoImpact(Zombie* theZombie)
 		}
 	}
 
+	if (mTriFrostMother)
+	{
+		mTriFrostMother = false;
+		const float aImpactX = mPosX + 20.0f;
+		const float aImpactY = mPosY + mPosZ + 20.0f;
+		if (mProjectileType == ProjectileType::PROJECTILE_WINTERMELON)
+		{
+			mBoard->mLevelVfx.SpawnTriFrostShatterBurst(aImpactX, aImpactY);
+			mApp->PlaySample(SOUND_FROZEN);
+		}
+		else if (mProjectileType == ProjectileType::PROJECTILE_MELON)
+		{
+			mApp->PlaySample(SOUND_MELONIMPACT);
+			mBoard->mLevelVfx.SpawnAmbientSparkle(aImpactX, aImpactY, Color(138, 224, 78, 255));
+			mBoard->mLevelVfx.SpawnAmbientSparkle(aImpactX + 10.0f, aImpactY - 8.0f, Color(245, 206, 82, 255));
+			mApp->AddPvzpParticle(aImpactX, aImpactY, mRenderOrder + 1, ParticleEffect::PARTICLE_MELONSPLASH);
+		}
+		SpawnTriFrostSplitChildren(aImpactX, aImpactY, theZombie);
+	}
+
 	Die();
+}
+
+void Projectile::SpawnTriFrostSplitChildren(float theImpactX, float theImpactY, Zombie* thePrimaryZombie)
+{
+	if (!mBoard)
+		return;
+
+	constexpr float kSplitRadiusPx = 200.0f; // 2.5 tiles
+	std::vector<std::pair<float, Zombie*>> aCandidates;
+	for (Zombie* aZ : mBoard->mZombies)
+	{
+		if (!aZ || aZ->mDead || aZ->IsDeadOrDying() || aZ->mMindControlled)
+			continue;
+		const int aRowDiff = (aZ->mZombieType == ZombieType::ZOMBIE_BOSS) ? 0 : (aZ->mRow - mRow);
+		if (aRowDiff < -1 || aRowDiff > 1)
+			continue;
+		if (!aZ->EffectedByDamage(static_cast<unsigned int>(mDamageRangeFlags)))
+			continue;
+		const Rect aZRect = aZ->GetZombieRect();
+		const float aZx = static_cast<float>(aZRect.mX + aZRect.mWidth / 2);
+		const float aZy = static_cast<float>(aZRect.mY + aZRect.mHeight / 2);
+		const float aDist = Distance2D(theImpactX, theImpactY, aZx, aZy);
+		if (aZ == thePrimaryZombie || aDist <= kSplitRadiusPx)
+		{
+			aCandidates.push_back({ (aZ == thePrimaryZombie) ? -1.0f : aDist, aZ });
+		}
+	}
+	std::sort(aCandidates.begin(), aCandidates.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+
+	const bool aIsIce = (mProjectileType == ProjectileType::PROJECTILE_WINTERMELON);
+	const auto aSourceFusion = aIsIce
+		? LevelingSystem::PlantFusionType::FUSION_V2_TRIFROST_PULT
+		: LevelingSystem::PlantFusionType::FUSION_V2_SUPER_PULT;
+	const bool aLevelingActive = mBoard->IsPlantLevelingActive();
+	const int aButterChance = aLevelingActive
+		? LevelingSystem::GetKernelButterChancePct(mSourcePlantLevel, aSourceFusion)
+		: 25;
+	const bool aRollButter = (Sexy::Rand(100) < aButterChance);
+	const bool aLv5Cascade = aLevelingActive && mSourcePlantLevel >= 5 && mSplitSourceVolley > 0 && (mSplitSourceVolley % 4 == 0);
+
+	constexpr float kScatterX[3] = { -58.0f, 18.0f, 68.0f };
+	constexpr float kScatterY[3] = { -22.0f, 4.0f, 24.0f };
+	constexpr float kFlightFrames[3] = { 42.0f, 50.0f, 58.0f };
+	constexpr float kGravityZ = 0.24f;
+
+	for (int i = 0; i < 3; ++i)
+	{
+		ProjectileType aType = aIsIce ? ProjectileType::PROJECTILE_WINTERMELON : ProjectileType::PROJECTILE_MELON;
+		uint8_t aSprite = aIsIce
+			? static_cast<uint8_t>(LevelingVfx::V2ProjectileSprite::IceMiniMelon)
+			: static_cast<uint8_t>(LevelingVfx::V2ProjectileSprite::None);
+		int32_t aBaseDmg = aIsIce ? 48 : 32;
+		int32_t aSplashDmg = aIsIce ? 20 : 12;
+		bool aMiniCascade = false;
+		bool aIceButterStun = false;
+
+		if (i == 1)
+		{
+			aType = ProjectileType::PROJECTILE_CABBAGE;
+			aSprite = aIsIce
+				? static_cast<uint8_t>(LevelingVfx::V2ProjectileSprite::IceCabbage)
+				: static_cast<uint8_t>(LevelingVfx::V2ProjectileSprite::None);
+			aBaseDmg = aIsIce ? 64 : 44;
+			aSplashDmg = aLv5Cascade ? (aIsIce ? 24 : 16) : 0;
+			aMiniCascade = aLv5Cascade;
+		}
+		else if (i == 2)
+		{
+			if (aRollButter)
+			{
+				aType = ProjectileType::PROJECTILE_BUTTER;
+				aSprite = aIsIce
+					? static_cast<uint8_t>(LevelingVfx::V2ProjectileSprite::IceButter)
+					: static_cast<uint8_t>(LevelingVfx::V2ProjectileSprite::None);
+				aBaseDmg = aIsIce ? 72 : 48;
+				aSplashDmg = 0;
+				aIceButterStun = true;
+			}
+			else
+			{
+				aType = ProjectileType::PROJECTILE_KERNEL;
+				aSprite = static_cast<uint8_t>(LevelingVfx::V2ProjectileSprite::None);
+				aBaseDmg = aIsIce ? 40 : 28;
+				aSplashDmg = 0;
+			}
+		}
+
+		float aTargetX = theImpactX + kScatterX[i];
+		float aTargetY = mPosY + kScatterY[i];
+		int aTargetRow = mRow;
+		if (!aCandidates.empty())
+		{
+			Zombie* aTargetZ = aCandidates[static_cast<size_t>(i) % aCandidates.size()].second;
+			const Rect aZRect = aTargetZ->GetZombieRect();
+			aTargetX = aTargetZ->ZombieTargetLeadX(kFlightFrames[i] * 0.5f) - 20.0f;
+			aTargetY = static_cast<float>(aZRect.mY);
+			if (aCandidates.size() == 1)
+			{
+				aTargetX += kScatterX[i] * 0.35f;
+			}
+			aTargetRow = (aTargetZ->mZombieType == ZombieType::ZOMBIE_BOSS) ? mRow : aTargetZ->mRow;
+		}
+
+		const float aStartX = theImpactX - 20.0f;
+		const float aStartY = mPosY;
+		const float aStartZ = std::min(mPosZ, -10.0f);
+		const float aT = kFlightFrames[i];
+		const int aRenderOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PROJECTILE, aTargetRow, 1 + i);
+
+		Projectile* aChild = mBoard->AddProjectile(
+			static_cast<int>(aStartX),
+			static_cast<int>(aStartY),
+			aRenderOrder,
+			aTargetRow,
+			aType);
+		if (!aChild)
+			continue;
+
+		aChild->mPosX = aStartX;
+		aChild->mPosY = aStartY;
+		aChild->mPosZ = aStartZ;
+		aChild->mX = static_cast<int>(aStartX);
+		aChild->mY = static_cast<int>(aStartY + aStartZ);
+		aChild->mMotionType = ProjectileMotion::MOTION_LOBBED;
+		aChild->mVelX = (aTargetX - aStartX) / aT;
+		aChild->mVelY = (aTargetY - aStartY) / aT;
+		aChild->mAccZ = kGravityZ;
+		aChild->mVelZ = std::clamp((-aStartZ - 0.5f * kGravityZ * aT * aT) / aT, -8.2f, -5.8f);
+		const int aTargetCol = mBoard->PixelToGridXKeepOnBoard(static_cast<int>(aTargetX), static_cast<int>(aTargetY));
+		aChild->mShadowY = mBoard->GridToPixelY(aTargetCol, aTargetRow) + 67.0f;
+		if (mBoard->StageHasRoof() && aTargetX < 480.0f)
+		{
+			aChild->mShadowY -= 12.0f;
+		}
+
+		aChild->mSourcePlantID = mSourcePlantID;
+		aChild->mSourcePlantLevel = mSourcePlantLevel;
+		aChild->mSourceSeedType = mSourceSeedType;
+		aChild->mSourceFusionType = mSourceFusionType;
+		aChild->mDamageRangeFlags = mDamageRangeFlags;
+		aChild->mV2VisualSprite = aSprite;
+		aChild->mTriFrostSplitChild = true;
+		aChild->mIsSecondaryVolleyShot = true;
+		aChild->mCustomBaseDamage = aBaseDmg;
+		aChild->mCustomSplashDamage = aSplashDmg;
+		aChild->mMiniFrostSplash = aMiniCascade;
+		aChild->mChillDurationCs = (i == 0 && aIsIce) ? LevelingSystem::ZOMBIE_CHILL_BASE_DURATION_CS : 0;
+		aChild->mFrostBuildupOnHit = 0; // Mini-melon chills only; never double-stacks Frost!
+		aChild->mApplyIceButterStun = aIceButterStun;
+		if (aIceButterStun)
+		{
+			aChild->mButterStunCs = LevelingSystem::BUTTER_GLOOM_STUN_NORMAL_CS;
+			aChild->mButterStunHeavyCs = LevelingSystem::BUTTER_GLOOM_STUN_HEAVY_CS;
+			aChild->mButterImmuneCs = LevelingSystem::BUTTER_GLOOM_IMMUNE_NORMAL_AFTER_CS;
+			aChild->mButterImmuneHeavyCs = LevelingSystem::BUTTER_GLOOM_IMMUNE_HEAVY_AFTER_CS;
+		}
+	}
 }
 
 void Projectile::Update()
@@ -976,6 +1507,28 @@ void Projectile::Update()
 
 void Projectile::Draw(Graphics* g)
 {
+	if (mV2VisualSprite != 0)
+	{
+		float aV2Scale = 1.0f;
+		const auto aV2Sprite = static_cast<LevelingVfx::V2ProjectileSprite>(mV2VisualSprite);
+		if (aV2Sprite == LevelingVfx::V2ProjectileSprite::IceMiniMelon)
+			aV2Scale = 0.82f;
+		else if (aV2Sprite == LevelingVfx::V2ProjectileSprite::IceCabbage ||
+			aV2Sprite == LevelingVfx::V2ProjectileSprite::IceButter)
+			aV2Scale = 0.88f;
+
+		const float aCenterX = mPosX - static_cast<float>(mX) + static_cast<float>(mWidth) * 0.5f;
+		const float aCenterY = mPosY + mPosZ - static_cast<float>(mY) + static_cast<float>(mHeight) * 0.5f;
+		LevelingVfx::DrawV2ProjectileSprite(g, aV2Sprite, aCenterX, aCenterY, mRotation, aV2Scale);
+		if (mAttachmentID != AttachmentID::ATTACHMENTID_NULL)
+		{
+			Graphics theParticleGraphics(*g);
+			MakeParentGraphicsFrame(&theParticleGraphics);
+			AttachmentDraw(mAttachmentID, &theParticleGraphics, false);
+		}
+		return;
+	}
+
 	const ProjectileDefinition& aProjectileDef = GetProjectileDef();
 
 	Image* aImage = nullptr;
@@ -1012,7 +1565,7 @@ void Projectile::Draw(Graphics* g)
 		break;
 	case ProjectileType::PROJECTILE_CABBAGE:
 		aImage = IMAGE_REANIM_CABBAGEPULT_CABBAGE;
-		aScale = 1.0f;
+		aScale = mTriFrostSplitChild ? 0.88f : 1.0f;
 		break;
 	case ProjectileType::PROJECTILE_KERNEL:
 		aImage = IMAGE_REANIM_CORNPULT_KERNAL;
@@ -1024,7 +1577,7 @@ void Projectile::Draw(Graphics* g)
 		break;
 	case ProjectileType::PROJECTILE_MELON:
 		aImage = IMAGE_REANIM_MELONPULT_MELON;
-		aScale = 1.0f;
+		aScale = mTriFrostSplitChild ? 0.82f : 1.0f;
 		break;
 	case ProjectileType::PROJECTILE_WINTERMELON:
 		aImage = IMAGE_REANIM_WINTERMELON_PROJECTILE;
@@ -1228,6 +1781,18 @@ void Projectile::ConvertToPea(int theGridX)
 	AttachmentDie(mAttachmentID);
 	mProjectileType = ProjectileType::PROJECTILE_PEA;
 	mHitTorchwoodGridX = theGridX;
+	mChillDurationCs = 0;
+	mFrostBuildupOnHit = 0;
+	mFrostFreezeCs = 0;
+	mFrostImmuneCs = 0;
+	mTorchwoodLevel = 0;
+	mV2VisualSprite = 0;
+	mTriFrostMother = false;
+	mTriFrostSplitChild = false;
+	mApplyIceButterStun = false;
+	mCustomBaseDamage = 0;
+	mCustomSplashDamage = 0;
+	mSplitSourceVolley = 0;
 	mApp->PlayFoley(FoleyType::FOLEY_THROW);
 }
 

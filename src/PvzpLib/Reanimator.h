@@ -230,6 +230,8 @@ public:
 	void                            GetTransformAtTime(int theTrackIndex, ReanimatorTransform* theTransform, ReanimatorFrameTime* theFrameTime);
 	void                            GetFrameTime(ReanimatorFrameTime* theFrameTime);
 	int                             FindTrackIndex(const char* theTrackName);
+	int                             FindTrackIndexOptional(const char* theTrackName) const;
+	bool                            GetTrackBoneMatrix(int theTrackIndex, SexyTransform2D& outBoneMatrix, float& outPivotCx, float& outPivotCy, float& outAlpha) const;
 	void                            AttachToAnotherReanimation(Reanimation* theAttachReanim, const char* theTrackName);
 	void                            GetAttachmentOverlayMatrix(int theTrackIndex, SexyTransform2D& theOverlayMatrix);
 	void                 SetFramesForLayer(const char* theTrackName);

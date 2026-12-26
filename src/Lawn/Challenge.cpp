@@ -2030,7 +2030,7 @@ void Challenge::SpawnLevelAward(int theGridX, int theGridY)
 				continue;
 			if (!aZombie->IsDeadOrDying())
 			{
-				aZombie->TakeDamage(1800, 0U);
+				aZombie->DieNoLoot();
 			}
 		}
 	}

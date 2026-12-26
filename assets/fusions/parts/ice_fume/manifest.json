@@ -1,0 +1,176 @@
+{
+  "id": "ice_fume",
+  "logical_canvas": [
+    160,
+    160
+  ],
+  "foot_anchor_in_160": [
+    80,
+    152
+  ],
+  "tex_supersample": 2.0,
+  "parts": [
+    {
+      "file": "stem.png",
+      "role": "stem",
+      "z": 1,
+      "default_visible": true,
+      "png_size": [
+        175,
+        116
+      ],
+      "logical_size": [
+        87.5,
+        58.0
+      ],
+      "pivot_norm": [
+        0.5,
+        0.92
+      ],
+      "pivot_px": [
+        87.5,
+        106.72
+      ],
+      "offset": [
+        3.98,
+        -4.59
+      ],
+      "motion_100hz": "subtle idle squash (sx/sy ±3% @ 1.4Hz)"
+    },
+    {
+      "file": "blink1.png",
+      "role": "blink1",
+      "z": 2,
+      "default_visible": false,
+      "png_size": [
+        73,
+        43
+      ],
+      "logical_size": [
+        36.5,
+        21.5
+      ],
+      "pivot_norm": [
+        0.5,
+        0.5
+      ],
+      "pivot_px": [
+        36.5,
+        21.5
+      ],
+      "offset": [
+        26.14,
+        -29.19
+      ],
+      "motion_100hz": "half-blink 60ms every 3.5-5.0s"
+    },
+    {
+      "file": "blink2.png",
+      "role": "blink2",
+      "z": 3,
+      "default_visible": false,
+      "png_size": [
+        73,
+        43
+      ],
+      "logical_size": [
+        36.5,
+        21.5
+      ],
+      "pivot_norm": [
+        0.5,
+        0.5
+      ],
+      "pivot_px": [
+        36.5,
+        21.5
+      ],
+      "offset": [
+        26.14,
+        -28.63
+      ],
+      "motion_100hz": "full-blink 90ms"
+    },
+    {
+      "file": "cap.png",
+      "role": "cap",
+      "z": 4,
+      "default_visible": true,
+      "png_size": [
+        261,
+        210
+      ],
+      "logical_size": [
+        130.5,
+        105.0
+      ],
+      "pivot_norm": [
+        0.5,
+        0.5
+      ],
+      "pivot_px": [
+        130.5,
+        105.0
+      ],
+      "offset": [
+        -5.25,
+        -85.5
+      ],
+      "motion_100hz": "breathe bob ±2.2px, tilt ±2°; recoil -6px/+4° on fire"
+    },
+    {
+      "file": "spout.png",
+      "role": "spout",
+      "z": 5,
+      "default_visible": true,
+      "png_size": [
+        27,
+        52
+      ],
+      "logical_size": [
+        13.5,
+        26.0
+      ],
+      "pivot_norm": [
+        0.5,
+        0.5
+      ],
+      "pivot_px": [
+        13.5,
+        26.0
+      ],
+      "offset": [
+        51.61,
+        -78.6
+      ],
+      "motion_100hz": "pull back -5px on windup, snap +7px on puff"
+    },
+    {
+      "file": "muzzle.png",
+      "role": "muzzle",
+      "z": 6,
+      "default_visible": true,
+      "png_size": [
+        36,
+        63
+      ],
+      "logical_size": [
+        18.0,
+        31.5
+      ],
+      "pivot_norm": [
+        0.5,
+        0.5
+      ],
+      "pivot_px": [
+        18.0,
+        31.5
+      ],
+      "offset": [
+        62.15,
+        -79.45
+      ],
+      "motion_100hz": "expand sy=1.18, sx=0.88 on puff release"
+    }
+  ]
+}

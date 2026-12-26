@@ -50,6 +50,10 @@ else
     IPA_DIR="$BUILD_DIR/ipa"
     mkdir -p "$IPA_DIR/Payload"
     cp -R "$APP_PATH" "$IPA_DIR/Payload/"
+    if [ -d "$PROJECT_ROOT/assets/fusions" ] && [ ! -d "$IPA_DIR/Payload/pvz-portable.app/assets/fusions" ]; then
+        mkdir -p "$IPA_DIR/Payload/pvz-portable.app/assets"
+        cp -R "$PROJECT_ROOT/assets/fusions" "$IPA_DIR/Payload/pvz-portable.app/assets/fusions"
+    fi
     cd "$IPA_DIR"
     zip -r -y "$BUILD_DIR/pvz-portable-ios.ipa" Payload/
     rm -rf "$IPA_DIR"

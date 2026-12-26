@@ -36,6 +36,8 @@
 #include "../System/PlayerInfo.h"
 #include "../System/ProfileMgr.h"
 #include "../System/TypingCheck.h"
+#include "../System/LevelingSystem.h"
+#include "../System/LevelingVfx.h"
 #include "../../PvzpLib/PvzpFoley.h"
 #include "../../PvzpLib/PvzpDebug.h"
 #include "graphics/Font.h"
@@ -49,6 +51,44 @@
 #include "graphics/Graphics.h"
 
 static float gFlowerCenter[3][2] = { { 765.0f, 483.0f }, { 663.0f, 455.0f }, { 701.0f, 439.0f } };
+
+namespace
+{
+const Rect kQuickClearAdventureRect(626, 12, 162, 28);
+
+bool IsQuickAdventureClearVisible(const GameSelector* theSelector)
+{
+	return theSelector != nullptr &&
+		theSelector->mApp != nullptr &&
+		theSelector->mApp->mPlayerInfo != nullptr &&
+		!theSelector->mApp->IsIceDemo() &&
+		theSelector->mSelectorState == SelectorAnimState::SELECTOR_IDLE &&
+		!theSelector->mStartingGame &&
+		theSelector->mSlideCounter == 0 &&
+		theSelector->mX == 0 &&
+		theSelector->mY == 0 &&
+		theSelector->mApp->GetDialogCount() == 0;
+}
+
+void ApplyExternalAdventureClear(GameSelector* theSelector)
+{
+	if (!theSelector || !theSelector->mApp || !theSelector->mApp->mPlayerInfo)
+		return;
+
+	PlayerInfo* aInfo = theSelector->mApp->mPlayerInfo;
+	aInfo->mFinishedAdventure = std::max<uint32_t>(1U, aInfo->mFinishedAdventure + (aInfo->mFinishedAdventure > 0U ? 0U : 1U));
+	aInfo->mLevel = 1;
+	aInfo->mHasUnlockedMinigames = 1;
+	aInfo->mHasUnlockedPuzzleMode = 1;
+	aInfo->mHasUnlockedSurvivalMode = 1;
+
+	aInfo->SaveDetails();
+	theSelector->mApp->EraseFile(GetSavedGameName(GameMode::GAMEMODE_ADVENTURE, aInfo->mId));
+	theSelector->mApp->EraseFile(GetLegacySavedGameName(GameMode::GAMEMODE_ADVENTURE, aInfo->mId));
+	theSelector->mApp->PlaySample(Sexy::SOUND_PRIZE);
+	theSelector->SyncProfile(false);
+}
+} // namespace
 
 void GameSelectorOverlay::Draw(Graphics* g)
 {
@@ -695,6 +735,37 @@ void GameSelector::DrawOverlay(Graphics* g)
 			aTrophyParticle->Draw(g);
 	}
 
+	if (IsQuickAdventureClearVisible(this) && Sexy::FONT_PICO129 != nullptr)
+	{
+		const bool aZh = LevelingSystem::IsChineseLocaleActive();
+		const bool aFinished = mApp->HasFinishedAdventure();
+		const int aMouseX = mApp->mWidgetManager ? mApp->mWidgetManager->mLastMouseX : -1;
+		const int aMouseY = mApp->mWidgetManager ? mApp->mWidgetManager->mLastMouseY : -1;
+		const Rect& r = kQuickClearAdventureRect;
+		const bool aHover = r.Contains(aMouseX, aMouseY);
+		const std::string aLabel = aZh
+			? (aFinished ? "冒险模式已通关" : "一键通关冒险模式")
+			: (aFinished ? "Adventure Cleared" : "Clear Adventure");
+
+		LevelingVfx::DrawSoftShadow(g, r.mX, r.mY + 1, r.mWidth, r.mHeight, 6, 124);
+		LevelingVfx::DrawRoundedPanel(
+			g, r.mX, r.mY, r.mWidth, r.mHeight, 6,
+			aFinished
+				? (aHover ? Color(36, 68, 46, 240) : Color(24, 48, 34, 228))
+				: (aHover ? Color(94, 66, 20, 246) : Color(66, 44, 16, 236)),
+			aFinished ? Color(14, 28, 20, 244) : Color(36, 22, 10, 246),
+			aHover
+				? Color(255, 238, 148, 255)
+				: (aFinished ? Color(128, 226, 168, 226) : Color(242, 198, 86, 236)),
+			Color(255, 255, 255, aHover ? 58 : 34));
+		PvzpDrawString(
+			g, aLabel,
+			r.mX + r.mWidth / 2, r.mY + 19,
+			Sexy::FONT_PICO129,
+			aHover ? Color(255, 252, 212) : Color(244, 246, 234),
+			DrawStringJustification::DS_ALIGN_CENTER);
+	}
+
 	mToolTip->Draw(g);
 }
 
@@ -1088,6 +1159,12 @@ void GameSelector::KeyChar(char theChar)
 
 void GameSelector::MouseDown(int x, int y, [[maybe_unused]] int theClickCount)
 {
+	if (IsQuickAdventureClearVisible(this) && kQuickClearAdventureRect.Contains(x, y))
+	{
+		ApplyExternalAdventureClear(this);
+		return;
+	}
+
 	for (int i = 0; i < 3; i++)
 	{
 		Reanimation* aFlowerReanim = mApp->ReanimationGet(mFlowerReanimID[i]);

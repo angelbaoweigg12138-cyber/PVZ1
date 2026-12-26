@@ -1,0 +1,230 @@
+{
+  "id": "ice_gloom",
+  "logical_canvas": [
+    160,
+    160
+  ],
+  "foot_anchor_in_160": [
+    80,
+    152
+  ],
+  "tex_supersample": 2.0,
+  "parts": [
+    {
+      "file": "base.png",
+      "role": "base",
+      "z": 1,
+      "default_visible": true,
+      "png_size": [
+        184,
+        105
+      ],
+      "logical_size": [
+        92.0,
+        52.5
+      ],
+      "pivot_norm": [
+        0.5,
+        0.92
+      ],
+      "pivot_px": [
+        92.0,
+        96.6
+      ],
+      "offset": [
+        -1.18,
+        -4.58
+      ],
+      "motion_100hz": "squash ±2.5%"
+    },
+    {
+      "file": "nozzles_back.png",
+      "role": "nozzles_back",
+      "z": 2,
+      "default_visible": true,
+      "png_size": [
+        191,
+        77
+      ],
+      "logical_size": [
+        95.5,
+        38.5
+      ],
+      "pivot_norm": [
+        0.5,
+        0.5
+      ],
+      "pivot_px": [
+        95.5,
+        38.5
+      ],
+      "offset": [
+        -0.74,
+        -93.94
+      ],
+      "motion_100hz": "radial puff expand 1.0->1.14 on burst"
+    },
+    {
+      "file": "head_core.png",
+      "role": "head",
+      "z": 3,
+      "default_visible": true,
+      "png_size": [
+        191,
+        156
+      ],
+      "logical_size": [
+        95.5,
+        78.0
+      ],
+      "pivot_norm": [
+        0.5,
+        0.5
+      ],
+      "pivot_px": [
+        95.5,
+        78.0
+      ],
+      "offset": [
+        -1.83,
+        -63.54
+      ],
+      "motion_100hz": "idle bob ±1.8px, expand 1.08 on burst"
+    },
+    {
+      "file": "nozzles_front1.png",
+      "role": "nozzles_f1",
+      "z": 4,
+      "default_visible": true,
+      "png_size": [
+        68,
+        52
+      ],
+      "logical_size": [
+        34.0,
+        26.0
+      ],
+      "pivot_norm": [
+        0.5,
+        0.5
+      ],
+      "pivot_px": [
+        34.0,
+        26.0
+      ],
+      "offset": [
+        -0.87,
+        -26.26
+      ],
+      "motion_100hz": "pump downward +3.5px / scale 1.15 on burst"
+    },
+    {
+      "file": "nozzles_front2.png",
+      "role": "nozzles_f2",
+      "z": 5,
+      "default_visible": true,
+      "png_size": [
+        186,
+        65
+      ],
+      "logical_size": [
+        93.0,
+        32.5
+      ],
+      "pivot_norm": [
+        0.5,
+        0.5
+      ],
+      "pivot_px": [
+        93.0,
+        32.5
+      ],
+      "offset": [
+        -1.68,
+        -35.83
+      ],
+      "motion_100hz": "pump outward sx=1.14 on burst"
+    },
+    {
+      "file": "nozzles_front3.png",
+      "role": "nozzles_f3",
+      "z": 6,
+      "default_visible": true,
+      "png_size": [
+        234,
+        64
+      ],
+      "logical_size": [
+        117.0,
+        32.0
+      ],
+      "pivot_norm": [
+        0.5,
+        0.5
+      ],
+      "pivot_px": [
+        117.0,
+        32.0
+      ],
+      "offset": [
+        -1.56,
+        -62.04
+      ],
+      "motion_100hz": "pump outward sx=1.16 on burst"
+    },
+    {
+      "file": "crystal_cap.png",
+      "role": "cap",
+      "z": 7,
+      "default_visible": true,
+      "png_size": [
+        284,
+        191
+      ],
+      "logical_size": [
+        142.0,
+        95.5
+      ],
+      "pivot_norm": [
+        0.5,
+        0.5
+      ],
+      "pivot_px": [
+        142.0,
+        95.5
+      ],
+      "offset": [
+        0.12,
+        -75.25
+      ],
+      "motion_100hz": "crown bob ±2.2px, burst pop 1.10"
+    },
+    {
+      "file": "eyes_face.png",
+      "role": "face",
+      "z": 8,
+      "default_visible": false,
+      "png_size": [
+        175,
+        127
+      ],
+      "logical_size": [
+        87.5,
+        63.5
+      ],
+      "pivot_norm": [
+        0.5,
+        0.5
+      ],
+      "pivot_px": [
+        87.5,
+        63.5
+      ],
+      "offset": [
+        -2.33,
+        -64.42
+      ],
+      "motion_100hz": "optional eye flash/blink"
+    }
+  ]
+}

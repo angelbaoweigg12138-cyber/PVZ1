@@ -26,6 +26,7 @@
 #include <string>
 #include "GameObject.h"
 #include "../ConstEnums.h"
+#include "System/LevelingSystem.h"
 #include "misc/Rect.h"
 
 namespace Sexy
@@ -219,6 +220,29 @@ public:
 	bool                    mIsAsleep;
 	bool                    mIsOnBoard;
 	bool                    mHighlighted;
+	int                     mPlantLevel = 1;
+	int                     mPlantXp = 0;
+	int                     mXpDamageAccum = 0;
+	int                     mXpBarTimer = 0;
+	int                     mLastDamagedTime = 0;
+	int                     mTankXpSecondStart = 0;
+	int                     mTankXpThisSecond = 0;
+	int                     mLevelUpFlashCounter = 0;
+	int                     mBaseMaxHealth = 300;
+	LevelingSystem::PlantFusionType mFusionType = LevelingSystem::FUSION_NONE;
+	int32_t                 mPlantAge = 0;
+	int32_t                 mVolleyCounter = 0;
+	int32_t                 mShotCounter = 0;
+	int32_t                 mCycleCounter = 0;
+	int32_t                 mLastTargetZombieID = 0;
+	int32_t                 mConsecutiveTargetHits = 0;
+	int32_t                 mLastBittenAge = 0;
+	int32_t                 mThornsTickTimer = 0;
+	int32_t                 mRegenTickTimer = 0;
+	int32_t                 mLastCrushAge = 0;
+	int32_t                 mPassiveXpTimer = 0;
+	int32_t                 mDmgXpSecondStart = 0;
+	int32_t                 mDmgXpThisSecond = 0;
 
 public:
 	Plant();
@@ -324,6 +348,18 @@ public:
 	void                    GoldMagnetFindTargets();
 	bool                    IsAGoldMagnetAboutToSuck();
 	bool                    DrawMagnetItemsOnTop();
+	void                    GrantLevelXp(int theDeltaXp);
+	void                    GrantDamageXp(int theActualDamage);
+	void                    GrantCappedDamageXp(int theActualDamage, bool theIsSecondary = false);
+	void                    GrantSupportXp(int theXp, bool theApplyCap = true);
+	void                    GrantTankDamageXp(int theDamageTaken);
+	void                    RefreshStatsForLevelingState();
+	void                    DrawLevelOverlay(Graphics* g, float theHeadSwayX = 0.0f, float theHeadBobY = 0.0f);
+	bool                    IsV2Fused() const { return LevelingSystem::IsV2Fusion(mFusionType); }
+	void                    ApplyV2Fusion(LevelingSystem::PlantFusionType theFusion);
+	void                    UpdateV2Traits();
+	void                    FireButterGloomVolley();
+	void                    FireLobCompositeVolley(Zombie* theTargetZombie, int theRow);
 };
 
 float                       PlantDrawHeightOffset(Board* theBoard, Plant* thePlant, SeedType theSeedType, int theCol, int theRow);

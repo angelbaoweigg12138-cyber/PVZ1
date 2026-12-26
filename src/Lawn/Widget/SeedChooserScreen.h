@@ -68,13 +68,15 @@ private:
 		SeedChooserScreen_Almanac = 103,
 		SeedChooserScreen_Menu = 104,
 		SeedChooserScreen_Store = 105,
-		SeedChooserScreen_Imitater = 106
+		SeedChooserScreen_Imitater = 106,
+		SeedChooserScreen_RepickLast = 107
 	};
 
 public:
 	std::unique_ptr<GameButton> mStartButton;
 	std::unique_ptr<GameButton> mRandomButton;
 	std::unique_ptr<GameButton> mViewLawnButton;
+	std::unique_ptr<GameButton> mRepickLastButton;
 	std::unique_ptr<GameButton> mStoreButton;
 	std::unique_ptr<GameButton> mAlmanacButton;
 	std::unique_ptr<GameButton> mMenuButton;
@@ -116,6 +118,8 @@ public:
 	bool                    CheckSeedUpgrade(SeedType theSeedTypeTo, SeedType theSeedTypeFrom);
 	void                    OnStartButton();
 	void                    PickRandomSeeds();
+	void                    PickLastSeeds();
+	void                    UpdateRepickLastButton();
 	virtual void            ButtonDepress(int theId);
 	SeedType                SeedHitTest(int x, int y);
 	SeedType                FindSeedInBank(int theIndexInBank);

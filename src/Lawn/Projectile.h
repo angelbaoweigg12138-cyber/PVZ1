@@ -74,6 +74,30 @@ public:
 	int32_t                 mCobTargetRow;
 	ZombieID                mTargetZombieID;
 	int32_t                 mLastPortalX;
+	PlantID                 mSourcePlantID = PlantID::PLANTID_NULL;
+	int                     mSourcePlantLevel = 1;
+	SeedType                mSourceSeedType = SeedType::SEED_NONE;
+	uint8_t                 mSourceFusionType = 0;
+	int32_t                 mTorchwoodLevel = 0;
+	float                   mDamageTraitMult = 1.0f;
+	int32_t                 mFrostBuildupOnHit = 0;
+	int32_t                 mFrostFreezeCs = 0;
+	int32_t                 mFrostImmuneCs = 0;
+	int32_t                 mChillDurationCs = 0;
+	int32_t                 mButterStunCs = 0;
+	int32_t                 mButterStunHeavyCs = 0;
+	int32_t                 mButterImmuneCs = 0;
+	int32_t                 mButterImmuneHeavyCs = 0;
+	bool                    mButterGloomProjectile = false;
+	bool                    mIsSecondaryVolleyShot = false;
+	bool                    mMiniFrostSplash = false;
+	uint8_t                 mV2VisualSprite = 0;
+	bool                    mTriFrostMother = false;
+	bool                    mTriFrostSplitChild = false;
+	bool                    mApplyIceButterStun = false;
+	int32_t                 mCustomBaseDamage = 0;
+	int32_t                 mCustomSplashDamage = 0;
+	int32_t                 mSplitSourceVolley = 0;
 
 public:
 	Projectile();
@@ -103,6 +127,7 @@ public:
 	void                    PlayImpactSound(Zombie* theZombie);
 	bool                    IsZombieHitBySplash(Zombie* theZombie);
 	bool                    PeaAboutToHitTorchwood();
+	void                    SpawnTriFrostSplitChildren(float theImpactX, float theImpactY, Zombie* thePrimaryZombie);
 
 };
 

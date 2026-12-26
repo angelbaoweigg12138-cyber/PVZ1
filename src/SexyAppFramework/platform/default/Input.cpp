@@ -230,6 +230,8 @@ static KeyCode SDLKeyToKeyCode(SDL_Keycode theSDLKey)
 		case SDLK_KP_MULTIPLY:  return KEYCODE_MULTIPLY;
 		case SDLK_KP_PLUS:      return KEYCODE_ADD;
 		case SDLK_KP_MINUS:     return KEYCODE_SUBTRACT;
+		case SDLK_MINUS:        return static_cast<KeyCode>('-');
+		case SDLK_GRAVE:        return static_cast<KeyCode>('`');
 		case SDLK_KP_PERIOD:    return KEYCODE_DECIMAL;
 		case SDLK_KP_DIVIDE:    return KEYCODE_DIVIDE;
 		case SDLK_KP_ENTER:     return KEYCODE_RETURN;

@@ -49,6 +49,9 @@ protected:
 		NewOptionsDialog_SoundVolume,
 		NewOptionsDialog_Fullscreen,
 		NewOptionsDialog_HardwareAcceleration,
+		NewOptionsDialog_LevelSystem,
+		NewOptionsDialog_ShowCombatStats,
+		NewOptionsDialog_AutoCollectSun,
 	};
 
 public:
@@ -57,6 +60,9 @@ public:
 	std::unique_ptr<Sexy::Slider>		mSfxVolumeSlider;
 	std::unique_ptr<Sexy::Checkbox>		mFullscreenCheckbox;
 	std::unique_ptr<Sexy::Checkbox>		mHardwareAccelerationCheckbox;
+	std::unique_ptr<Sexy::Checkbox>		mLevelSystemCheckbox;
+	std::unique_ptr<Sexy::Checkbox>		mShowCombatStatsCheckbox;
+	std::unique_ptr<Sexy::Checkbox>		mAutoCollectSunCheckbox;
 	std::unique_ptr<LawnStoneButton>	mAlmanacButton;
 	std::unique_ptr<LawnStoneButton>	mBackToMainButton;
 	std::unique_ptr<LawnStoneButton>	mRestartButton;

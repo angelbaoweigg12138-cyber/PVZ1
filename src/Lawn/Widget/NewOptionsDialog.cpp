@@ -27,15 +27,61 @@
 #include "../LawnCommon.h"
 #include "../../LawnApp.h"
 #include "../System/Music.h"
+#include "../System/PlayerInfo.h"
+#include "../System/LevelingSystem.h"
 #include "../../Resources.h"
 #include "NewOptionsDialog.h"
 #include "../../ConstEnums.h"
 #include "../../PvzpLib/PvzpFoley.h"
 #include "widget/Slider.h"
 #include "widget/Checkbox.h"
+#include "graphics/Font.h"
 #include "../../PvzpLib/PvzpStringFile.h"
 
 using namespace Sexy;
+
+namespace
+{
+
+constexpr int kLeftColLabelRightX = 150;
+constexpr int kLeftColLabelMaxWidth = 96;
+constexpr int kLeftColCheckboxX = 155;
+
+constexpr int kRightColLabelRightX = 311;
+constexpr int kRightColLabelMaxWidth = 103;
+constexpr int kRightColCheckboxX = 316;
+
+constexpr int kCheckboxWidth = 46;
+constexpr int kCheckboxHeight = 25;
+
+void DrawCompactCheckboxLabel(
+	Graphics* g,
+	std::string_view theText,
+	int theRightX,
+	int theBaselineY,
+	int theMaxWidth,
+	const Color& theColor)
+{
+	const std::string_view aFinalString = PvzpStringTranslate(theText);
+	const int aRawWidth = FONT_DWARVENTODCRAFT15->StringWidth(aFinalString);
+	constexpr float kBaseScale = 0.85f;
+	float aScale = kBaseScale;
+	if (aRawWidth > 0 && static_cast<float>(aRawWidth) * aScale > static_cast<float>(theMaxWidth))
+	{
+		aScale = static_cast<float>(theMaxWidth) / static_cast<float>(aRawWidth);
+	}
+	if (aScale != 1.0f)
+	{
+		g->SetScale(aScale, aScale, static_cast<float>(theRightX), static_cast<float>(theBaselineY));
+	}
+	PvzpDrawString(g, aFinalString, theRightX, theBaselineY, FONT_DWARVENTODCRAFT15, theColor, DrawStringJustification::DS_ALIGN_RIGHT);
+	if (aScale != 1.0f)
+	{
+		g->SetScale(1.0f, 1.0f, 0.0f, 0.0f);
+	}
+}
+
+} // namespace
 
 NewOptionsDialog::NewOptionsDialog(LawnApp* theApp, bool theFromGameSelector) :
 	Dialog(nullptr, nullptr, Dialogs::DIALOG_NEWOPTIONS, true, "Options", "", "", Dialog::BUTTONS_NONE)
@@ -68,15 +114,37 @@ NewOptionsDialog::NewOptionsDialog(LawnApp* theApp, bool theFromGameSelector) :
 	mBackToGameButton->mHiliteFont = FONT_DWARVENTODCRAFT36BRIGHTGREENINSET;
 
 	mMusicVolumeSlider = std::make_unique<Slider>(IMAGE_OPTIONS_SLIDERSLOT, IMAGE_OPTIONS_SLIDERKNOB2, NewOptionsDialog::NewOptionsDialog_MusicVolume, this);
+	mMusicVolumeSlider->mClip = false;
 	double aMusicVolume = theApp->GetMusicVolume();
 	aMusicVolume = std::max(0.0, std::min(1.0, aMusicVolume));
 	mMusicVolumeSlider->SetValue(aMusicVolume);
 
 	mSfxVolumeSlider = std::make_unique<Slider>(IMAGE_OPTIONS_SLIDERSLOT, IMAGE_OPTIONS_SLIDERKNOB2, NewOptionsDialog::NewOptionsDialog_SoundVolume, this);
+	mSfxVolumeSlider->mClip = false;
 	mSfxVolumeSlider->SetValue(theApp->GetSfxVolume() / 0.65);
 
 	mFullscreenCheckbox = MakeNewCheckbox(NewOptionsDialog::NewOptionsDialog_Fullscreen, this, theApp->IsFullscreen());
+	mFullscreenCheckbox->mClip = false;
 	mHardwareAccelerationCheckbox = MakeNewCheckbox(NewOptionsDialog::NewOptionsDialog_HardwareAcceleration, this, theApp->Is3DAccelerated());
+	mHardwareAccelerationCheckbox->mClip = false;
+	const bool aLevelSystemEnabled = theApp->mPlayerInfo ? theApp->mPlayerInfo->mLevelSystemEnabled : true;
+	mLevelSystemCheckbox = MakeNewCheckbox(NewOptionsDialog::NewOptionsDialog_LevelSystem, this, aLevelSystemEnabled);
+	mLevelSystemCheckbox->mClip = false;
+	const bool aShowCombatStats = theApp->mPlayerInfo ? theApp->mPlayerInfo->mShowCombatStats : true;
+	mShowCombatStatsCheckbox = MakeNewCheckbox(NewOptionsDialog::NewOptionsDialog_ShowCombatStats, this, aShowCombatStats);
+	mShowCombatStatsCheckbox->mClip = false;
+	const bool aAutoCollectSun = theApp->mPlayerInfo ? theApp->mPlayerInfo->mAutoCollectSun : true;
+	mAutoCollectSunCheckbox = MakeNewCheckbox(NewOptionsDialog::NewOptionsDialog_AutoCollectSun, this, aAutoCollectSun);
+	mAutoCollectSunCheckbox->mClip = false;
+	if (theApp->mPlayerInfo == nullptr)
+	{
+		mLevelSystemCheckbox->SetVisible(false);
+		mLevelSystemCheckbox->SetDisabled(true);
+		mShowCombatStatsCheckbox->SetVisible(false);
+		mShowCombatStatsCheckbox->SetDisabled(true);
+		mAutoCollectSunCheckbox->SetVisible(false);
+		mAutoCollectSunCheckbox->SetDisabled(true);
+	}
 
 	if (mFromGameSelector)
 	{
@@ -129,6 +197,9 @@ void NewOptionsDialog::AddedToManager(Sexy::WidgetManager* theWidgetManager)
 	AddWidget(mSfxVolumeSlider.get());
 	AddWidget(mHardwareAccelerationCheckbox.get());
 	AddWidget(mFullscreenCheckbox.get());
+	AddWidget(mLevelSystemCheckbox.get());
+	AddWidget(mShowCombatStatsCheckbox.get());
+	AddWidget(mAutoCollectSunCheckbox.get());
 	AddWidget(mBackToGameButton.get());
 }
 
@@ -140,6 +211,9 @@ void NewOptionsDialog::RemovedFromManager(Sexy::WidgetManager* theWidgetManager)
 	RemoveWidget(mSfxVolumeSlider.get());
 	RemoveWidget(mFullscreenCheckbox.get());
 	RemoveWidget(mHardwareAccelerationCheckbox.get());
+	RemoveWidget(mLevelSystemCheckbox.get());
+	RemoveWidget(mShowCombatStatsCheckbox.get());
+	RemoveWidget(mAutoCollectSunCheckbox.get());
 	RemoveWidget(mBackToMainButton.get());
 	RemoveWidget(mBackToGameButton.get());
 	RemoveWidget(mRestartButton.get());
@@ -148,26 +222,32 @@ void NewOptionsDialog::RemovedFromManager(Sexy::WidgetManager* theWidgetManager)
 void NewOptionsDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 {
 	Dialog::Resize(theX, theY, theWidth, theHeight);
-	mMusicVolumeSlider->Resize(199, 116, 135, 40);
-	mSfxVolumeSlider->Resize(199, 143, 135, 40);
-	mHardwareAccelerationCheckbox->Resize(283, 175, 46, 45);
-	mFullscreenCheckbox->Resize(284, 206, 46, 45);
-	mAlmanacButton->Resize(107, 241, 209, 46);
-	mRestartButton->Resize(mAlmanacButton->mX, mAlmanacButton->mY + 43, 209, 46);
-	mBackToMainButton->Resize(mRestartButton->mX, mRestartButton->mY + 43, 209, 46);
+	mMusicVolumeSlider->Resize(199, 96, 135, 26);
+	mSfxVolumeSlider->Resize(199, 122, 135, 26);
+	mHardwareAccelerationCheckbox->Resize(284, 149, kCheckboxWidth, kCheckboxHeight);
+	mFullscreenCheckbox->Resize(284, 174, kCheckboxWidth, kCheckboxHeight);
+	mLevelSystemCheckbox->Resize(kLeftColCheckboxX, 199, kCheckboxWidth, kCheckboxHeight);
+	mShowCombatStatsCheckbox->Resize(kRightColCheckboxX, 199, kCheckboxWidth, kCheckboxHeight);
+	mAutoCollectSunCheckbox->Resize(284, 224, kCheckboxWidth, kCheckboxHeight);
+	mAlmanacButton->Resize(107, 252, 209, 46);
+	mRestartButton->Resize(mAlmanacButton->mX, mAlmanacButton->mY + 41, 209, 46);
+	mBackToMainButton->Resize(mRestartButton->mX, mRestartButton->mY + 41, 209, 46);
 	mBackToGameButton->Resize(30, 381, mBackToGameButton->mWidth, mBackToGameButton->mHeight);
 
 	if (mFromGameSelector)
 	{
-		mMusicVolumeSlider->mY += 5;
-		mSfxVolumeSlider->mY += 10;
-		mHardwareAccelerationCheckbox->mY += 15;
-		mFullscreenCheckbox->mY += 20;
+		mMusicVolumeSlider->mY += 18;
+		mSfxVolumeSlider->mY += 25;
+		mHardwareAccelerationCheckbox->mY += 34;
+		mFullscreenCheckbox->mY += 43;
+		mLevelSystemCheckbox->mY += 52;
+		mShowCombatStatsCheckbox->mY += 52;
+		mAutoCollectSunCheckbox->mY += 61;
 	}
 
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN || mApp->mGameMode == GameMode::GAMEMODE_TREE_OF_WISDOM)
 	{
-		mAlmanacButton->mY += 43;
+		mAlmanacButton->mY += 41;
 	}
 }
 
@@ -179,12 +259,16 @@ void NewOptionsDialog::Draw(Sexy::Graphics* g)
 	int aSfxOffset = 0;
 	int a3DAccelOffset = 0;
 	int aFullScreenOffset = 0;
+	int aRowAOffset = 0;
+	int aRowBOffset = 0;
 	if (mFromGameSelector)
 	{
-		aMusicOffset = 5;
-		aSfxOffset = 10;
-		a3DAccelOffset = 15;
-		aFullScreenOffset = 20;
+		aMusicOffset = 18;
+		aSfxOffset = 25;
+		a3DAccelOffset = 34;
+		aFullScreenOffset = 43;
+		aRowAOffset = 52;
+		aRowBOffset = 61;
 	}
 	Sexy::Color aTextColor(107, 109, 145);
 
@@ -193,12 +277,25 @@ void NewOptionsDialog::Draw(Sexy::Graphics* g)
 	float aFontScale = static_cast<float>(mApp->GetDouble("OPTION_DLG_LABEL_FONT_SCALE", 1.0));
 	if (aFontScale != 1.0f)
 		g->SetScale(aFontScale, aFontScale, 0.0f, 0.0f);
-	PvzpDrawString(g, mApp->GetString("OPTIONS_MUSIC_LABEL", "Music"), aSliderLabelsX, 140 + aMusicOffset, FONT_DWARVENTODCRAFT18, aTextColor, DrawStringJustification::DS_ALIGN_RIGHT);
-	PvzpDrawString(g, mApp->GetString("OPTIONS_SOUNDFX", "Sound FX"), aSliderLabelsX, 167 + aSfxOffset, FONT_DWARVENTODCRAFT18, aTextColor, DrawStringJustification::DS_ALIGN_RIGHT);
-	PvzpDrawString(g, mApp->GetString("OPTIONS_3D_ACCELERATION", "3D Acceleration"), aCheckboxLabelsX, 197 + a3DAccelOffset, FONT_DWARVENTODCRAFT18, aTextColor, DrawStringJustification::DS_ALIGN_RIGHT);
-	PvzpDrawString(g, mApp->GetString("OPTIONS_FULL_SCREEN", "Full Screen"), aCheckboxLabelsX, 229 + aFullScreenOffset, FONT_DWARVENTODCRAFT18, aTextColor, DrawStringJustification::DS_ALIGN_RIGHT);
+	PvzpDrawString(g, mApp->GetString("OPTIONS_MUSIC_LABEL", "Music"), aSliderLabelsX, 114 + aMusicOffset, FONT_DWARVENTODCRAFT18, aTextColor, DrawStringJustification::DS_ALIGN_RIGHT);
+	PvzpDrawString(g, mApp->GetString("OPTIONS_SOUNDFX", "Sound FX"), aSliderLabelsX, 140 + aSfxOffset, FONT_DWARVENTODCRAFT18, aTextColor, DrawStringJustification::DS_ALIGN_RIGHT);
+	PvzpDrawString(g, mApp->GetString("OPTIONS_3D_ACCELERATION", "3D Acceleration"), aCheckboxLabelsX, 169 + a3DAccelOffset, FONT_DWARVENTODCRAFT18, aTextColor, DrawStringJustification::DS_ALIGN_RIGHT);
+	PvzpDrawString(g, mApp->GetString("OPTIONS_FULL_SCREEN", "Full Screen"), aCheckboxLabelsX, 194 + aFullScreenOffset, FONT_DWARVENTODCRAFT18, aTextColor, DrawStringJustification::DS_ALIGN_RIGHT);
 	if (aFontScale != 1.0f)
 		g->SetScale(1.0f, 1.0f, 0.0f, 0.0f);
+
+	if (mApp->mPlayerInfo != nullptr && mLevelSystemCheckbox && mLevelSystemCheckbox->mVisible)
+	{
+		DrawCompactCheckboxLabel(g, LevelingSystem::GetOptionsLevelSystemLabel(), kLeftColLabelRightX, 219 + aRowAOffset, kLeftColLabelMaxWidth, aTextColor);
+	}
+	if (mApp->mPlayerInfo != nullptr && mShowCombatStatsCheckbox && mShowCombatStatsCheckbox->mVisible)
+	{
+		DrawCompactCheckboxLabel(g, LevelingSystem::GetOptionsShowStatsLabel(), kRightColLabelRightX, 219 + aRowAOffset, kRightColLabelMaxWidth, aTextColor);
+	}
+	if (mApp->mPlayerInfo != nullptr && mAutoCollectSunCheckbox && mAutoCollectSunCheckbox->mVisible)
+	{
+		DrawCompactCheckboxLabel(g, LevelingSystem::GetOptionsAutoCollectSunLabel(), aCheckboxLabelsX, 244 + aRowBOffset, 180, aTextColor);
+	}
 }
 
 void NewOptionsDialog::SliderVal(int theId, double theVal)
@@ -276,6 +373,34 @@ void NewOptionsDialog::CheckboxChecked(int theId, bool checked)
 					Dialog::BUTTONS_FOOTER
 				);
 			}
+		}
+		break;
+
+	case NewOptionsDialog::NewOptionsDialog_LevelSystem:
+		if (mApp->mPlayerInfo)
+		{
+			mApp->mPlayerInfo->mLevelSystemEnabled = checked;
+			mApp->WriteCurrentUserConfig();
+		}
+		if (mApp->mBoard != nullptr)
+		{
+			mApp->mBoard->ApplyLevelSystemToggle(checked);
+		}
+		break;
+
+	case NewOptionsDialog::NewOptionsDialog_ShowCombatStats:
+		if (mApp->mPlayerInfo)
+		{
+			mApp->mPlayerInfo->mShowCombatStats = checked;
+			mApp->WriteCurrentUserConfig();
+		}
+		break;
+
+	case NewOptionsDialog::NewOptionsDialog_AutoCollectSun:
+		if (mApp->mPlayerInfo)
+		{
+			mApp->mPlayerInfo->mAutoCollectSun = checked;
+			mApp->WriteCurrentUserConfig();
 		}
 		break;
 	}

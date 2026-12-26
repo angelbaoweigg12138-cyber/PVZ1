@@ -67,6 +67,7 @@ public:
 	CharDataMap				mCharDataMap;
 	Color					mColorMult;
 	Color					mColorAdd;
+	Color					mFallbackTint;
 	SharedImageRef			mImage;
 	int						mDrawMode;
 	Point					mOffset;
@@ -86,6 +87,7 @@ public:
 	FontLayer(const FontLayer& theFontLayer);
 
 	CharData*				GetCharData(char32_t theChar);
+	const CharData*			FindCharData(char32_t theChar) const;
 };
 
 typedef std::map<char32_t, char32_t> CharMap;
@@ -204,6 +206,10 @@ public:
 
 	virtual void			Prepare();
 	char32_t				GetMappedChar(char32_t theChar);
+	bool					ShouldUseFallback(char32_t theChar) const;
+	uint16_t				GetFallbackPixelSize() const;
+	bool					IsFallbackBold(uint16_t thePixelSize) const;
+	bool					IsOutlineLayer(const FontLayer* theLayer) const;
 };
 
 }

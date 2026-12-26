@@ -187,6 +187,10 @@ public:
 	UniqueGLBuffer mVbo;
 	UniqueGLBuffer mIbo;
 	GLint mUfViewProjMtx = -1;
+	int mCanvasWidth = 0;
+	int mCanvasHeight = 0;
+	float mViewOffsetX = 0.0f;
+	float mViewOffsetY = 0.0f;
 
 	std::vector<GLVertex> mVertices;
 	std::vector<uint16_t> mIndices;
@@ -213,6 +217,8 @@ public:
 	void SetBlendFunc(GLenum src, GLenum dst) { mBatchState.blendSrc = src; mBatchState.blendDst = dst; }
 	void SetLinearFilter(bool linear) { mBatchState.filter = linear ? GL_LINEAR : GL_NEAREST; }
 	void SetImageFilter(ImageFilter theFilter) { mBatchState.imageFilter = static_cast<uint8_t>(theFilter); }
+	void SetViewOffset(float theOffsetX, float theOffsetY);
+	void GetViewOffset(float& theOffsetX, float& theOffsetY) const { theOffsetX = mViewOffsetX; theOffsetY = mViewOffsetY; }
 	void InvalidateTextures() { mBoundPieces.fill(nullptr); }
 	void Flush() { Submit(); }
 

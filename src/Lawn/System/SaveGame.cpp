@@ -20,6 +20,8 @@
  */
 
 #include "Music.h"
+#include "PlayerInfo.h"
+#include "LevelingSystem.h"
 #include "SaveGame.h"
 #include "../Board.h"
 #include "../Challenge.h"
@@ -40,6 +42,7 @@
 #include "DataSync.h"
 #include "misc/Buffer.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <type_traits>
@@ -90,7 +93,8 @@ enum SaveChunkTypeV4
 	SAVE4_CHUNK_SEEDBANK = 17,
 	SAVE4_CHUNK_SEEDPACKETS = 18,
 	SAVE4_CHUNK_CHALLENGE = 19,
-	SAVE4_CHUNK_MUSIC = 20
+	SAVE4_CHUNK_MUSIC = 20,
+	SAVE4_CHUNK_LEVELING = 21
 };
 
 static constexpr const uint32_t SAVE4_CHUNK_VERSION = 1U;
@@ -231,6 +235,46 @@ public:
 		else
 		{
 			mWriter->WriteBool(theBool);
+		}
+	}
+
+	void SyncUInt8(uint8_t& theValue)
+	{
+		if (mReading)
+		{
+			try
+			{
+				theValue = mReader->ReadUInt8();
+			}
+			catch (DataReaderException&)
+			{
+				mFailed = true;
+				theValue = 0;
+			}
+		}
+		else
+		{
+			mWriter->WriteUInt8(theValue);
+		}
+	}
+
+	void SyncUInt16(uint16_t& theValue)
+	{
+		if (mReading)
+		{
+			try
+			{
+				theValue = mReader->ReadUInt16();
+			}
+			catch (DataReaderException&)
+			{
+				mFailed = true;
+				theValue = 0;
+			}
+		}
+		else
+		{
+			mWriter->WriteUInt16(theValue);
 		}
 	}
 
@@ -1934,6 +1978,1106 @@ static void SyncMusicPortable(PortableSaveContext& theContext, Board* theBoard)
 	SyncSingleObjectTLV(theContext, *theBoard->mApp->mMusic, SyncMusicTailPortable);
 }
 
+// Optional chunk 21 (SAVE4_CHUNK_LEVELING): omitted for purely vanilla/disabled saves.
+// Field IDs inside the TLV blob are part of the on-disk format and must NOT be renumbered.
+enum LevelingFieldIdV4 : uint32_t
+{
+	LEVELING_FIELD_ENABLED = 1,
+	LEVELING_FIELD_FLAG_ELITES_SPAWNED = 2,
+	LEVELING_FIELD_PENDING_MASTERY_XP = 3,
+	LEVELING_FIELD_PLANTS = 4,
+	LEVELING_FIELD_ZOMBIES = 5,
+	LEVELING_FIELD_PROJECTILES = 6,
+	LEVELING_FIELD_FUSIONS = 7,
+	LEVELING_FIELD_FUSION_PROJECTILES = 8,
+	LEVELING_FIELD_HERO_SKILLS = 9,
+	LEVELING_FIELD_HERO_PLANTS = 10,
+	LEVELING_FIELD_BOSS_ZOMBIES = 11,
+	LEVELING_FIELD_M6_BOARD_STATE = 12,
+	LEVELING_FIELD_MUTANT_ZOMBIES = 13,
+	LEVELING_FIELD_FUSION_PARTNERS = 14,
+	LEVELING_FIELD_HERO_PROJECTILES = 15,
+	LEVELING_FIELD_M7_ROGUELIKE = 16,
+	LEVELING_FIELD_PLANT_SPECS = 17,
+	LEVELING_FIELD_BOSS_RAID_STATE = 18,
+	LEVELING_FIELD_ZEN_DEFENSE_STATE = 19,
+	// v2.0 active runtime state tags (20..26) — NEVER reuse tags 1..19!
+	LEVELING_FIELD_V2_LADDER_COOLDOWN = 20,
+	LEVELING_FIELD_V2_PLANT_FUSIONS = 21,
+	LEVELING_FIELD_V2_PLANT_VOLLEY_COUNTERS = 22,
+	LEVELING_FIELD_V2_ZOMBIE_LEVELS = 23,
+	LEVELING_FIELD_V2_ZOMBIE_FROST_BUILDUP = 24,
+	LEVELING_FIELD_V2_ZOMBIE_FROST_IMMUNE = 25,
+	LEVELING_FIELD_V2_ZOMBIE_BUTTER_IMMUNE = 26
+};
+
+static constexpr uint32_t LEVELING_MAX_SEED_COUNT = 256U;
+static constexpr uint32_t LEVELING_PLANT_RECORD_SIZE = 28U;
+static constexpr uint32_t LEVELING_ZOMBIE_RECORD_SIZE = 53U;
+static constexpr uint32_t LEVELING_PROJECTILE_RECORD_SIZE = 25U;
+static constexpr uint32_t LEVELING_FUSION_RECORD_SIZE = 16U;
+static constexpr uint32_t LEVELING_FUSION_PROJ_RECORD_SIZE = 5U;
+static constexpr uint32_t LEVELING_HERO_SKILLS_SIZE = 32U;
+static constexpr uint32_t LEVELING_HERO_PLANT_RECORD_SIZE = 13U;
+static constexpr uint32_t LEVELING_BOSS_ZOMBIE_RECORD_SIZE = 10U;
+static constexpr uint32_t LEVELING_M6_BOARD_STATE_SIZE = 20U;
+static constexpr uint32_t LEVELING_MUTANT_ZOMBIE_RECORD_SIZE = 28U;
+static constexpr uint32_t LEVELING_FUSION_PARTNER_RECORD_SIZE = 8U;
+static constexpr uint32_t LEVELING_HERO_PROJ_RECORD_SIZE = 4U;
+static constexpr uint32_t LEVELING_M7_ROGUELIKE_SIZE = 28U;
+static constexpr uint32_t LEVELING_PLANT_SPEC_RECORD_SIZE = LevelingSystem::LEVELING_PLANT_SPEC_RECORD_SIZE;
+static constexpr uint32_t LEVELING_BOSS_RAID_STATE_SIZE = LevelingSystem::LEVELING_BOSS_RAID_STATE_SIZE;
+static constexpr uint32_t LEVELING_ZEN_DEFENSE_HEADER_SIZE = LevelingSystem::LEVELING_ZEN_DEFENSE_HEADER_SIZE;
+static constexpr uint32_t LEVELING_ZEN_DEFENSE_POT_RECORD_SIZE = LevelingSystem::LEVELING_ZEN_DEFENSE_POT_RECORD_SIZE;
+static constexpr uint32_t LEVELING_MAX_ZEN_DEFENSE_POTS = static_cast<uint32_t>(MAX_POTTED_PLANTS);
+static constexpr uint32_t LEVELING_MAX_PLANT_SPEC_BRANCH = LevelingSystem::MAX_PLANT_SPEC_BRANCH;
+static constexpr int LEVELING_MAX_PLANT_SPEC_RESPEC_CD = 5000;
+static constexpr uint32_t LEVELING_MAX_MUTANT_ZOMBIE_TYPE = 7U;
+static constexpr uint32_t LEVELING_MAX_PLANT_FUSION_TYPE = LevelingSystem::LEVELING_MAX_FUSION_TYPE;
+static constexpr uint8_t LEVELING_MAX_PROJECTILE_FUSION_EFFECT =
+	static_cast<uint8_t>(LevelingSystem::LEVELING_MAX_PROJECTILE_FUSION_EFFECT);
+static constexpr uint32_t LEVELING_V2_LADDER_COOLDOWN_SIZE = 4U;
+static constexpr uint32_t LEVELING_V2_LADDER_COOLDOWN_MAX_CS =
+	static_cast<uint32_t>(LevelingSystem::LADDER_TOOL_COOLDOWN_CS);
+static constexpr uint32_t LEVELING_V2_PLANT_FUSION_RECORD_SIZE = 5U;
+static constexpr uint32_t LEVELING_V2_PLANT_VOLLEY_RECORD_SIZE = 8U;
+static constexpr uint32_t LEVELING_V2_ZOMBIE_LEVEL_RECORD_SIZE = 5U;
+static constexpr uint32_t LEVELING_V2_ZOMBIE_FROST_BUILDUP_RECORD_SIZE = 8U;
+static constexpr uint32_t LEVELING_V2_ZOMBIE_FROST_IMMUNE_RECORD_SIZE = 8U;
+static constexpr uint32_t LEVELING_V2_ZOMBIE_BUTTER_IMMUNE_RECORD_SIZE = 8U;
+static constexpr int32_t LEVELING_V2_ZOMBIE_CC_MAX_VALUE = 10000;
+
+static_assert(static_cast<uint32_t>(NUM_SEED_TYPES) <= LEVELING_MAX_SEED_COUNT,
+	"NUM_SEED_TYPES exceeds SAVE4_CHUNK_LEVELING bounds check");
+static_assert(LevelingSystem::SKILL_COUNT == 4,
+	"LEVELING_FIELD_HERO_SKILLS wire layout expects 4 skill cooldowns");
+static_assert(LevelingSystem::RELIC_DRAFT_CHOICES == 3,
+	"LEVELING_FIELD_M7_ROGUELIKE wire layout expects 3 pending offer slots");
+static_assert(
+	LEVELING_MAX_MUTANT_ZOMBIE_TYPE + 1U == static_cast<uint32_t>(LevelingSystem::MutantZombieType::Count),
+	"LEVELING_MAX_MUTANT_ZOMBIE_TYPE out of sync with MutantZombieType::Count");
+static_assert(LEVELING_MAX_PLANT_FUSION_TYPE == 46U && LEVELING_MAX_PLANT_FUSION_TYPE <= 255U,
+	"LEVELING_MAX_PLANT_FUSION_TYPE out of sync with v2.0 PlantFusionType");
+static_assert(LEVELING_PLANT_SPEC_RECORD_SIZE == 8U,
+	"LEVELING_FIELD_PLANT_SPECS record layout expects 8 bytes");
+static_assert(LEVELING_BOSS_RAID_STATE_SIZE == 48U,
+	"LEVELING_FIELD_BOSS_RAID_STATE wire layout expects 48 bytes");
+static_assert(LEVELING_ZEN_DEFENSE_HEADER_SIZE == 24U,
+	"LEVELING_FIELD_ZEN_DEFENSE_STATE header layout expects 24 bytes");
+static_assert(LEVELING_ZEN_DEFENSE_POT_RECORD_SIZE == 4U,
+	"LEVELING_FIELD_ZEN_DEFENSE_STATE pot ID record layout expects 4 bytes");
+static_assert(
+	static_cast<uint32_t>(LEVELING_MAX_PROJECTILE_FUSION_EFFECT) + 1U ==
+		static_cast<uint32_t>(LevelingSystem::ProjectileFusionEffect::Count),
+	"LEVELING_MAX_PROJECTILE_FUSION_EFFECT out of sync with ProjectileFusionEffect::Count");
+static_assert(LEVELING_V2_LADDER_COOLDOWN_MAX_CS == 1500U,
+	"LEVELING_FIELD_V2_LADDER_COOLDOWN clamp expects 1500 cs");
+static_assert(LEVELING_V2_PLANT_FUSION_RECORD_SIZE == 5U,
+	"LEVELING_FIELD_V2_PLANT_FUSIONS record layout expects 5 bytes");
+static_assert(LEVELING_V2_PLANT_VOLLEY_RECORD_SIZE == 8U,
+	"LEVELING_FIELD_V2_PLANT_VOLLEY_COUNTERS record layout expects 8 bytes");
+static_assert(LEVELING_V2_ZOMBIE_LEVEL_RECORD_SIZE == 5U,
+	"LEVELING_FIELD_V2_ZOMBIE_LEVELS record layout expects 5 bytes");
+static_assert(LEVELING_V2_ZOMBIE_FROST_BUILDUP_RECORD_SIZE == 8U,
+	"LEVELING_FIELD_V2_ZOMBIE_FROST_BUILDUP record layout expects 8 bytes");
+static_assert(LEVELING_V2_ZOMBIE_FROST_IMMUNE_RECORD_SIZE == 8U,
+	"LEVELING_FIELD_V2_ZOMBIE_FROST_IMMUNE record layout expects 8 bytes");
+static_assert(LEVELING_V2_ZOMBIE_BUTTER_IMMUNE_RECORD_SIZE == 8U,
+	"LEVELING_FIELD_V2_ZOMBIE_BUTTER_IMMUNE record layout expects 8 bytes");
+
+static void ResetBoardLevelingState(Board* theBoard)
+{
+	theBoard->mLevelSystemEnabled = false;
+	theBoard->mLadderCooldownCs = 0;
+	theBoard->mFloatingLevelTexts.clear();
+	theBoard->mInspectPlantID = PlantID::PLANTID_NULL;
+
+	// Seed base max health from loaded vanilla values and reset v2.0 defaults for older saves.
+	for (Plant* aPlant : theBoard->mPlants)
+	{
+		aPlant->mBaseMaxHealth = std::max(1, aPlant->mPlantMaxHealth);
+		aPlant->mFusionType = LevelingSystem::FUSION_NONE;
+		aPlant->mVolleyCounter = 0;
+	}
+
+	for (Zombie* aZombie : theBoard->mZombies)
+	{
+		aZombie->mZombieLevel = 1U;
+		aZombie->mFrostBuildup = 0;
+		aZombie->mFrostFreezeImmuneTimer = 0;
+		aZombie->mButterStunImmuneTimer = 0;
+	}
+}
+
+static bool ShouldWriteLevelingChunkV4(Board* theBoard)
+{
+	if (theBoard->mLevelSystemEnabled || theBoard->mLadderCooldownCs > 0)
+		return true;
+
+	for (Plant* aPlant : theBoard->mPlants)
+	{
+		if (aPlant->mPlantLevel != 1 ||
+			aPlant->mPlantXp != 0 ||
+			aPlant->mXpDamageAccum != 0 ||
+			aPlant->mXpBarTimer != 0 ||
+			aPlant->mLastDamagedTime != 0 ||
+			LevelingSystem::IsV2Fusion(aPlant->mFusionType) ||
+			aPlant->mVolleyCounter != 0)
+		{
+			return true;
+		}
+	}
+
+	for (Zombie* aZombie : theBoard->mZombies)
+	{
+		if (aZombie->mZombieLevel > 1U ||
+			aZombie->mFrostBuildup > 0 ||
+			aZombie->mFrostFreezeImmuneTimer > 0 ||
+			aZombie->mButterStunImmuneTimer > 0)
+		{
+			return true;
+		}
+	}
+
+	for (Projectile* aProj : theBoard->mProjectiles)
+	{
+		if (aProj->mSourcePlantID != PlantID::PLANTID_NULL ||
+			aProj->mSourcePlantLevel != 1)
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+static bool WriteLevelingChunkV4(std::vector<uint8_t>& thePayload, Board* theBoard)
+{
+	std::vector<uint8_t> aBlob;
+
+	AppendFieldWithSync(aBlob, LEVELING_FIELD_ENABLED, [&](PortableSaveContext& c)
+	{
+		bool aEnabled = theBoard->mLevelSystemEnabled;
+		c.SyncBool(aEnabled);
+	});
+
+	{
+		DataWriter aRecs;
+		aRecs.OpenMemory(0x100);
+		PortableSaveContext aRecCtx(aRecs);
+		uint32_t aCount = 0;
+		for (Plant* aPlant : theBoard->mPlants)
+		{
+			uint32_t aPlantId = theBoard->mPlants.DataArrayGetID(aPlant);
+			int32_t aLevel = static_cast<int32_t>(aPlant->mPlantLevel);
+			int32_t aXp = static_cast<int32_t>(aPlant->mPlantXp);
+			int32_t aXpDamageAccum = static_cast<int32_t>(aPlant->mXpDamageAccum);
+			int32_t aXpBarTimer = static_cast<int32_t>(aPlant->mXpBarTimer);
+			int32_t aLastDamagedTime = static_cast<int32_t>(aPlant->mLastDamagedTime);
+			int32_t aBaseMaxHealth = static_cast<int32_t>(aPlant->mBaseMaxHealth);
+			aRecCtx.SyncUInt32(aPlantId);
+			aRecCtx.SyncInt32(aLevel);
+			aRecCtx.SyncInt32(aXp);
+			aRecCtx.SyncInt32(aXpDamageAccum);
+			aRecCtx.SyncInt32(aXpBarTimer);
+			aRecCtx.SyncInt32(aLastDamagedTime);
+			aRecCtx.SyncInt32(aBaseMaxHealth);
+			aCount++;
+		}
+		if (aRecCtx.mFailed)
+			return false;
+		AppendFieldWithSync(aBlob, LEVELING_FIELD_PLANTS, [&](PortableSaveContext& c)
+		{
+			c.SyncUInt32(aCount);
+			if (aRecs.GetDataLen() > 0)
+				c.SyncBytes(aRecs.GetDataPtr(), aRecs.GetDataLen());
+		});
+	}
+
+	{
+		DataWriter aRecs;
+		aRecs.OpenMemory(0x100);
+		PortableSaveContext aRecCtx(aRecs);
+		uint32_t aCount = 0;
+		for (Projectile* aProj : theBoard->mProjectiles)
+		{
+			uint32_t aProjId = theBoard->mProjectiles.DataArrayGetID(aProj);
+			uint32_t aSourcePlantId = static_cast<uint32_t>(aProj->mSourcePlantID);
+			int32_t aSourcePlantLevel = static_cast<int32_t>(aProj->mSourcePlantLevel);
+			int32_t aSourceMasteryStars = 0;
+			bool aIsCrit = false;
+			int32_t aPierceRemaining = 0;
+			uint32_t aLastHitZombieId = static_cast<uint32_t>(ZombieID::ZOMBIEID_NULL);
+			aRecCtx.SyncUInt32(aProjId);
+			aRecCtx.SyncUInt32(aSourcePlantId);
+			aRecCtx.SyncInt32(aSourcePlantLevel);
+			aRecCtx.SyncInt32(aSourceMasteryStars);
+			aRecCtx.SyncBool(aIsCrit);
+			aRecCtx.SyncInt32(aPierceRemaining);
+			aRecCtx.SyncUInt32(aLastHitZombieId);
+			aCount++;
+		}
+		if (aRecCtx.mFailed)
+			return false;
+		AppendFieldWithSync(aBlob, LEVELING_FIELD_PROJECTILES, [&](PortableSaveContext& c)
+		{
+			c.SyncUInt32(aCount);
+			if (aRecs.GetDataLen() > 0)
+				c.SyncBytes(aRecs.GetDataPtr(), aRecs.GetDataLen());
+		});
+	}
+
+	if (theBoard->mLadderCooldownCs > 0)
+	{
+		AppendFieldWithSync(aBlob, LEVELING_FIELD_V2_LADDER_COOLDOWN, [&](PortableSaveContext& c)
+		{
+			int32_t aCooldown = std::clamp(
+				static_cast<int>(theBoard->mLadderCooldownCs),
+				0,
+				LevelingSystem::LADDER_TOOL_COOLDOWN_CS);
+			c.SyncInt32(aCooldown);
+		});
+	}
+
+	{
+		DataWriter aRecs;
+		aRecs.OpenMemory(0x40);
+		PortableSaveContext aRecCtx(aRecs);
+		uint32_t aCount = 0;
+		for (Plant* aPlant : theBoard->mPlants)
+		{
+			if (!LevelingSystem::IsV2Fusion(aPlant->mFusionType))
+				continue;
+			uint32_t aPlantId = theBoard->mPlants.DataArrayGetID(aPlant);
+			uint8_t aFusionType = static_cast<uint8_t>(aPlant->mFusionType);
+			aRecCtx.SyncUInt32(aPlantId);
+			aRecCtx.SyncUInt8(aFusionType);
+			aCount++;
+		}
+		if (aRecCtx.mFailed)
+			return false;
+		if (aCount > 0)
+		{
+			AppendFieldWithSync(aBlob, LEVELING_FIELD_V2_PLANT_FUSIONS, [&](PortableSaveContext& c)
+			{
+				c.SyncUInt32(aCount);
+				if (aRecs.GetDataLen() > 0)
+					c.SyncBytes(aRecs.GetDataPtr(), aRecs.GetDataLen());
+			});
+		}
+	}
+
+	{
+		DataWriter aRecs;
+		aRecs.OpenMemory(0x40);
+		PortableSaveContext aRecCtx(aRecs);
+		uint32_t aCount = 0;
+		for (Plant* aPlant : theBoard->mPlants)
+		{
+			if (aPlant->mVolleyCounter <= 0)
+				continue;
+			uint32_t aPlantId = theBoard->mPlants.DataArrayGetID(aPlant);
+			int32_t aVolleyCounter = static_cast<int32_t>(aPlant->mVolleyCounter);
+			aRecCtx.SyncUInt32(aPlantId);
+			aRecCtx.SyncInt32(aVolleyCounter);
+			aCount++;
+		}
+		if (aRecCtx.mFailed)
+			return false;
+		if (aCount > 0)
+		{
+			AppendFieldWithSync(aBlob, LEVELING_FIELD_V2_PLANT_VOLLEY_COUNTERS, [&](PortableSaveContext& c)
+			{
+				c.SyncUInt32(aCount);
+				if (aRecs.GetDataLen() > 0)
+					c.SyncBytes(aRecs.GetDataPtr(), aRecs.GetDataLen());
+			});
+		}
+	}
+
+	{
+		DataWriter aRecs;
+		aRecs.OpenMemory(0x40);
+		PortableSaveContext aRecCtx(aRecs);
+		uint32_t aCount = 0;
+		for (Zombie* aZombie : theBoard->mZombies)
+		{
+			if (aZombie->mZombieLevel <= 1U)
+				continue;
+			uint32_t aZombieId = theBoard->mZombies.DataArrayGetID(aZombie);
+			uint8_t aZombieLevel = static_cast<uint8_t>(std::clamp(
+				static_cast<int>(aZombie->mZombieLevel),
+				1,
+				LevelingSystem::MAX_ENTITY_LEVEL));
+			aRecCtx.SyncUInt32(aZombieId);
+			aRecCtx.SyncUInt8(aZombieLevel);
+			aCount++;
+		}
+		if (aRecCtx.mFailed)
+			return false;
+		if (aCount > 0)
+		{
+			AppendFieldWithSync(aBlob, LEVELING_FIELD_V2_ZOMBIE_LEVELS, [&](PortableSaveContext& c)
+			{
+				c.SyncUInt32(aCount);
+				if (aRecs.GetDataLen() > 0)
+					c.SyncBytes(aRecs.GetDataPtr(), aRecs.GetDataLen());
+			});
+		}
+	}
+
+	{
+		DataWriter aRecs;
+		aRecs.OpenMemory(0x40);
+		PortableSaveContext aRecCtx(aRecs);
+		uint32_t aCount = 0;
+		for (Zombie* aZombie : theBoard->mZombies)
+		{
+			if (aZombie->mFrostBuildup <= 0)
+				continue;
+			uint32_t aZombieId = theBoard->mZombies.DataArrayGetID(aZombie);
+			int32_t aFrostBuildup = static_cast<int32_t>(
+				std::clamp(aZombie->mFrostBuildup, 0, LEVELING_V2_ZOMBIE_CC_MAX_VALUE));
+			aRecCtx.SyncUInt32(aZombieId);
+			aRecCtx.SyncInt32(aFrostBuildup);
+			aCount++;
+		}
+		if (aRecCtx.mFailed)
+			return false;
+		if (aCount > 0)
+		{
+			AppendFieldWithSync(aBlob, LEVELING_FIELD_V2_ZOMBIE_FROST_BUILDUP, [&](PortableSaveContext& c)
+			{
+				c.SyncUInt32(aCount);
+				if (aRecs.GetDataLen() > 0)
+					c.SyncBytes(aRecs.GetDataPtr(), aRecs.GetDataLen());
+			});
+		}
+	}
+
+	{
+		DataWriter aRecs;
+		aRecs.OpenMemory(0x40);
+		PortableSaveContext aRecCtx(aRecs);
+		uint32_t aCount = 0;
+		for (Zombie* aZombie : theBoard->mZombies)
+		{
+			if (aZombie->mFrostFreezeImmuneTimer <= 0)
+				continue;
+			uint32_t aZombieId = theBoard->mZombies.DataArrayGetID(aZombie);
+			int32_t aImmuneTimer = static_cast<int32_t>(
+				std::clamp(aZombie->mFrostFreezeImmuneTimer, 0, LEVELING_V2_ZOMBIE_CC_MAX_VALUE));
+			aRecCtx.SyncUInt32(aZombieId);
+			aRecCtx.SyncInt32(aImmuneTimer);
+			aCount++;
+		}
+		if (aRecCtx.mFailed)
+			return false;
+		if (aCount > 0)
+		{
+			AppendFieldWithSync(aBlob, LEVELING_FIELD_V2_ZOMBIE_FROST_IMMUNE, [&](PortableSaveContext& c)
+			{
+				c.SyncUInt32(aCount);
+				if (aRecs.GetDataLen() > 0)
+					c.SyncBytes(aRecs.GetDataPtr(), aRecs.GetDataLen());
+			});
+		}
+	}
+
+	{
+		DataWriter aRecs;
+		aRecs.OpenMemory(0x40);
+		PortableSaveContext aRecCtx(aRecs);
+		uint32_t aCount = 0;
+		for (Zombie* aZombie : theBoard->mZombies)
+		{
+			if (aZombie->mButterStunImmuneTimer <= 0)
+				continue;
+			uint32_t aZombieId = theBoard->mZombies.DataArrayGetID(aZombie);
+			int32_t aImmuneTimer = static_cast<int32_t>(
+				std::clamp(aZombie->mButterStunImmuneTimer, 0, LEVELING_V2_ZOMBIE_CC_MAX_VALUE));
+			aRecCtx.SyncUInt32(aZombieId);
+			aRecCtx.SyncInt32(aImmuneTimer);
+			aCount++;
+		}
+		if (aRecCtx.mFailed)
+			return false;
+		if (aCount > 0)
+		{
+			AppendFieldWithSync(aBlob, LEVELING_FIELD_V2_ZOMBIE_BUTTER_IMMUNE, [&](PortableSaveContext& c)
+			{
+				c.SyncUInt32(aCount);
+				if (aRecs.GetDataLen() > 0)
+					c.SyncBytes(aRecs.GetDataPtr(), aRecs.GetDataLen());
+			});
+		}
+	}
+
+	DataWriter aFieldWriter;
+	aFieldWriter.OpenMemory(static_cast<uint32_t>(aBlob.size() + 4));
+	PortableSaveContext aFieldContext(aFieldWriter);
+	WriteTLVBlob(aFieldContext, aBlob);
+	if (aFieldContext.mFailed)
+		return false;
+
+	DataWriter aChunkWriter;
+	aChunkWriter.OpenMemory(aFieldWriter.GetDataLen() + 12);
+	aChunkWriter.WriteUInt32(SAVE4_CHUNK_VERSION);
+	aChunkWriter.WriteUInt32(1U);
+	aChunkWriter.WriteUInt32(aFieldWriter.GetDataLen());
+	aChunkWriter.WriteBytes(aFieldWriter.GetDataPtr(), aFieldWriter.GetDataLen());
+
+	std::vector<uint8_t> aChunk;
+	aChunk.resize(aChunkWriter.GetDataLen());
+	memcpy(aChunk.data(), aChunkWriter.GetDataPtr(), aChunkWriter.GetDataLen());
+	AppendChunk(thePayload, SAVE4_CHUNK_LEVELING, aChunk);
+	return true;
+}
+
+static bool ApplyLevelingTagV4(
+	uint32_t theTagId,
+	const uint8_t* theTagData,
+	uint32_t theTagSize,
+	Board* theBoard,
+	std::vector<uint32_t>* outTag4PlantIds,
+	std::vector<uint32_t>* outTag5ZombieIds)
+{
+	switch (theTagId)
+	{
+	case LEVELING_FIELD_ENABLED:
+		if (theTagSize != 1U)
+			return false;
+		return ApplyFieldWithSync(theTagData, theTagSize, [&](PortableSaveContext& c)
+		{
+			bool aEnabled = false;
+			c.SyncBool(aEnabled);
+			if (!c.mFailed)
+				theBoard->mLevelSystemEnabled = aEnabled;
+		});
+
+	case LEVELING_FIELD_FLAG_ELITES_SPAWNED:
+		return theTagSize == 4U;
+
+	case LEVELING_FIELD_PENDING_MASTERY_XP:
+		if (theTagSize < 4U)
+			return false;
+		return ApplyFieldWithSync(theTagData, theTagSize, [&](PortableSaveContext& c)
+		{
+			uint32_t aCount = 0;
+			c.SyncUInt32(aCount);
+			if (c.mFailed || aCount > LEVELING_MAX_SEED_COUNT || (theTagSize - 4U) != aCount * 4U)
+				c.mFailed = true;
+		});
+
+	case LEVELING_FIELD_PLANTS:
+		if (theTagSize < 4U)
+			return false;
+		return ApplyFieldWithSync(theTagData, theTagSize, [&](PortableSaveContext& c)
+		{
+			uint32_t aCount = 0;
+			c.SyncUInt32(aCount);
+			if (c.mFailed || aCount > static_cast<uint32_t>(DATA_ARRAY_MAX_SIZE) ||
+				(theTagSize - 4U) != aCount * LEVELING_PLANT_RECORD_SIZE)
+			{
+				c.mFailed = true;
+				return;
+			}
+			for (uint32_t i = 0; i < aCount; i++)
+			{
+				uint32_t aPlantId = 0;
+				int32_t aLevel = 1;
+				int32_t aXp = 0;
+				int32_t aXpDamageAccum = 0;
+				int32_t aXpBarTimer = 0;
+				int32_t aLastDamagedTime = 0;
+				int32_t aBaseMaxHealth = 0;
+				c.SyncUInt32(aPlantId);
+				c.SyncInt32(aLevel);
+				c.SyncInt32(aXp);
+				c.SyncInt32(aXpDamageAccum);
+				c.SyncInt32(aXpBarTimer);
+				c.SyncInt32(aLastDamagedTime);
+				c.SyncInt32(aBaseMaxHealth);
+				if (c.mFailed)
+					return;
+
+				Plant* aPlant = theBoard->mPlants.DataArrayTryToGet(aPlantId);
+				if (aPlant != nullptr)
+				{
+					// Recompute level from XP so old v1 XP maps cleanly to v2.0 thresholds without stale stats.
+					aPlant->mPlantXp = std::clamp(static_cast<int>(aXp), 0, LevelingSystem::MAX_PLANT_XP);
+					aPlant->mPlantLevel = LevelingSystem::GetPlantLevelForXp(aPlant->mPlantXp);
+					aPlant->mXpDamageAccum = std::max(0, static_cast<int>(aXpDamageAccum));
+					aPlant->mXpBarTimer = std::max(0, static_cast<int>(aXpBarTimer));
+					aPlant->mLastDamagedTime = std::max(0, static_cast<int>(aLastDamagedTime));
+					aPlant->mBaseMaxHealth = (aBaseMaxHealth > 0)
+						? static_cast<int>(aBaseMaxHealth)
+						: std::max(1, aPlant->mPlantMaxHealth);
+					if (outTag4PlantIds != nullptr)
+						outTag4PlantIds->push_back(aPlantId);
+				}
+			}
+		});
+
+	case LEVELING_FIELD_ZOMBIES:
+		(void)outTag5ZombieIds;
+		if (theTagSize < 4U)
+			return false;
+		return ApplyFieldWithSync(theTagData, theTagSize, [&](PortableSaveContext& c)
+		{
+			uint32_t aCount = 0;
+			c.SyncUInt32(aCount);
+			if (c.mFailed || aCount > static_cast<uint32_t>(DATA_ARRAY_MAX_SIZE) ||
+				(theTagSize - 4U) != aCount * LEVELING_ZOMBIE_RECORD_SIZE)
+			{
+				c.mFailed = true;
+			}
+		});
+
+	case LEVELING_FIELD_PROJECTILES:
+		if (theTagSize < 4U)
+			return false;
+		return ApplyFieldWithSync(theTagData, theTagSize, [&](PortableSaveContext& c)
+		{
+			uint32_t aCount = 0;
+			c.SyncUInt32(aCount);
+			if (c.mFailed || aCount > static_cast<uint32_t>(DATA_ARRAY_MAX_SIZE) ||
+				(theTagSize - 4U) != aCount * LEVELING_PROJECTILE_RECORD_SIZE)
+			{
+				c.mFailed = true;
+				return;
+			}
+			for (uint32_t i = 0; i < aCount; i++)
+			{
+				uint32_t aProjId = 0;
+				uint32_t aSourcePlantId = 0;
+				int32_t aSourcePlantLevel = 1;
+				int32_t aSourceMasteryStars = 0;
+				bool aIsCrit = false;
+				int32_t aPierceRemaining = 0;
+				uint32_t aLastHitZombieId = 0;
+				c.SyncUInt32(aProjId);
+				c.SyncUInt32(aSourcePlantId);
+				c.SyncInt32(aSourcePlantLevel);
+				c.SyncInt32(aSourceMasteryStars);
+				c.SyncBool(aIsCrit);
+				c.SyncInt32(aPierceRemaining);
+				c.SyncUInt32(aLastHitZombieId);
+				if (c.mFailed)
+					return;
+
+				Projectile* aProj = theBoard->mProjectiles.DataArrayTryToGet(aProjId);
+				if (aProj != nullptr)
+				{
+					aProj->mSourcePlantID = static_cast<PlantID>(aSourcePlantId);
+					aProj->mSourcePlantLevel = std::clamp(static_cast<int>(aSourcePlantLevel), 1, LevelingSystem::MAX_ENTITY_LEVEL);
+				}
+			}
+		});
+
+	case LEVELING_FIELD_FUSIONS:
+		if (theTagSize < 4U)
+			return false;
+		return ApplyFieldWithSync(theTagData, theTagSize, [&](PortableSaveContext& c)
+		{
+			uint32_t aCount = 0;
+			c.SyncUInt32(aCount);
+			if (c.mFailed || aCount > static_cast<uint32_t>(DATA_ARRAY_MAX_SIZE) ||
+				(theTagSize - 4U) != aCount * LEVELING_FUSION_RECORD_SIZE)
+			{
+				c.mFailed = true;
+				return;
+			}
+			for (uint32_t i = 0; i < aCount; i++)
+			{
+				uint32_t aPlantId = 0;
+				int32_t aFusionType = 0;
+				int32_t aFusionCounter = 0;
+				int32_t aFusionDamageAccum = 0;
+				c.SyncUInt32(aPlantId);
+				c.SyncInt32(aFusionType);
+				c.SyncInt32(aFusionCounter);
+				c.SyncInt32(aFusionDamageAccum);
+				if (c.mFailed)
+					return;
+
+				Plant* aPlant = theBoard->mPlants.DataArrayTryToGet(aPlantId);
+				if (aPlant != nullptr)
+				{
+					const auto aFusion = static_cast<LevelingSystem::PlantFusionType>(aFusionType);
+					// Map obsolete v1 fusion IDs (1..35) and any invalid value safely to FUSION_NONE.
+					aPlant->mFusionType = (LevelingSystem::IsValidFusionType(aFusion) &&
+						LevelingSystem::IsV2Fusion(aFusion))
+						? aFusion
+						: LevelingSystem::FUSION_NONE;
+				}
+			}
+		});
+
+	case LEVELING_FIELD_FUSION_PROJECTILES:
+		if (theTagSize < 4U)
+			return false;
+		return ApplyFieldWithSync(theTagData, theTagSize, [&](PortableSaveContext& c)
+		{
+			uint32_t aCount = 0;
+			c.SyncUInt32(aCount);
+			if (c.mFailed || aCount > static_cast<uint32_t>(DATA_ARRAY_MAX_SIZE) ||
+				(theTagSize - 4U) != aCount * LEVELING_FUSION_PROJ_RECORD_SIZE)
+			{
+				c.mFailed = true;
+			}
+		});
+
+	case LEVELING_FIELD_HERO_SKILLS:
+		return theTagSize == LEVELING_HERO_SKILLS_SIZE;
+
+	case LEVELING_FIELD_HERO_PLANTS:
+		if (theTagSize < 4U)
+			return false;
+		return ApplyFieldWithSync(theTagData, theTagSize, [&](PortableSaveContext& c)
+		{
+			uint32_t aCount = 0;
+			c.SyncUInt32(aCount);
+			if (c.mFailed || aCount > static_cast<uint32_t>(DATA_ARRAY_MAX_SIZE) ||
+				(theTagSize - 4U) != aCount * LEVELING_HERO_PLANT_RECORD_SIZE)
+			{
+				c.mFailed = true;
+			}
+		});
+
+	case LEVELING_FIELD_BOSS_ZOMBIES:
+		if (theTagSize < 4U)
+			return false;
+		return ApplyFieldWithSync(theTagData, theTagSize, [&](PortableSaveContext& c)
+		{
+			uint32_t aCount = 0;
+			c.SyncUInt32(aCount);
+			if (c.mFailed || aCount > static_cast<uint32_t>(DATA_ARRAY_MAX_SIZE) ||
+				(theTagSize - 4U) != aCount * LEVELING_BOSS_ZOMBIE_RECORD_SIZE)
+			{
+				c.mFailed = true;
+			}
+		});
+
+	case LEVELING_FIELD_M6_BOARD_STATE:
+		return theTagSize == LEVELING_M6_BOARD_STATE_SIZE;
+
+	case LEVELING_FIELD_MUTANT_ZOMBIES:
+		if (theTagSize < 4U)
+			return false;
+		return ApplyFieldWithSync(theTagData, theTagSize, [&](PortableSaveContext& c)
+		{
+			uint32_t aCount = 0;
+			c.SyncUInt32(aCount);
+			if (c.mFailed || aCount > static_cast<uint32_t>(DATA_ARRAY_MAX_SIZE) ||
+				(theTagSize - 4U) != aCount * LEVELING_MUTANT_ZOMBIE_RECORD_SIZE)
+			{
+				c.mFailed = true;
+			}
+		});
+
+	case LEVELING_FIELD_FUSION_PARTNERS:
+		if (theTagSize < 4U)
+			return false;
+		return ApplyFieldWithSync(theTagData, theTagSize, [&](PortableSaveContext& c)
+		{
+			uint32_t aCount = 0;
+			c.SyncUInt32(aCount);
+			if (c.mFailed || aCount > static_cast<uint32_t>(DATA_ARRAY_MAX_SIZE) ||
+				(theTagSize - 4U) != aCount * LEVELING_FUSION_PARTNER_RECORD_SIZE)
+			{
+				c.mFailed = true;
+			}
+		});
+
+	case LEVELING_FIELD_HERO_PROJECTILES:
+		if (theTagSize < 4U)
+			return false;
+		return ApplyFieldWithSync(theTagData, theTagSize, [&](PortableSaveContext& c)
+		{
+			uint32_t aCount = 0;
+			c.SyncUInt32(aCount);
+			if (c.mFailed || aCount > static_cast<uint32_t>(DATA_ARRAY_MAX_SIZE) ||
+				(theTagSize - 4U) != aCount * LEVELING_HERO_PROJ_RECORD_SIZE)
+			{
+				c.mFailed = true;
+			}
+		});
+
+	case LEVELING_FIELD_M7_ROGUELIKE:
+		return theTagSize == LEVELING_M7_ROGUELIKE_SIZE;
+
+	case LEVELING_FIELD_PLANT_SPECS:
+		if (theTagSize < 4U)
+			return false;
+		return ApplyFieldWithSync(theTagData, theTagSize, [&](PortableSaveContext& c)
+		{
+			uint32_t aCount = 0;
+			c.SyncUInt32(aCount);
+			if (c.mFailed || aCount > static_cast<uint32_t>(DATA_ARRAY_MAX_SIZE) ||
+				(theTagSize - 4U) != aCount * LEVELING_PLANT_SPEC_RECORD_SIZE)
+			{
+				c.mFailed = true;
+			}
+		});
+
+	case LEVELING_FIELD_BOSS_RAID_STATE:
+		return theTagSize == LEVELING_BOSS_RAID_STATE_SIZE;
+
+	case LEVELING_FIELD_ZEN_DEFENSE_STATE:
+		if (theTagSize < LEVELING_ZEN_DEFENSE_HEADER_SIZE + 4U)
+			return false;
+		return ApplyFieldWithSync(theTagData, theTagSize, [&](PortableSaveContext& c)
+		{
+			LevelingSystem::M8ZenDefenseState aZen{};
+			c.SyncUInt8(aZen.mGardenDefenseActive);
+			c.SyncUInt8(aZen.mGardenDefenseWave);
+			c.SyncUInt8(aZen.mGardenDefenseDiff);
+			c.SyncUInt8(aZen.mHarmonyTier);
+			c.SyncUInt8(aZen.mStartingEnBonus);
+			c.SyncUInt8(aZen.mBlessingAvail);
+			c.SyncUInt8(aZen.mStartingSunBonus);
+			c.SyncUInt8(aZen.mResonanceHpPct);
+			c.SyncUInt32(aZen.mTrophyEarnedRunMask);
+			c.SyncUInt32(aZen.mReserved0);
+			c.SyncUInt32(aZen.mReserved1);
+			c.SyncUInt32(aZen.mReserved2);
+			uint32_t aPotCount = 0U;
+			c.SyncUInt32(aPotCount);
+			if (c.mFailed ||
+				aPotCount > LEVELING_MAX_ZEN_DEFENSE_POTS ||
+				(theTagSize - LEVELING_ZEN_DEFENSE_HEADER_SIZE - 4U) !=
+					aPotCount * LEVELING_ZEN_DEFENSE_POT_RECORD_SIZE)
+			{
+				c.mFailed = true;
+			}
+		});
+
+	case LEVELING_FIELD_V2_LADDER_COOLDOWN:
+		if (theTagSize != LEVELING_V2_LADDER_COOLDOWN_SIZE)
+			return false;
+		return ApplyFieldWithSync(theTagData, theTagSize, [&](PortableSaveContext& c)
+		{
+			int32_t aCooldown = 0;
+			c.SyncInt32(aCooldown);
+			if (!c.mFailed)
+			{
+				theBoard->mLadderCooldownCs = std::clamp(
+					static_cast<int>(aCooldown),
+					0,
+					LevelingSystem::LADDER_TOOL_COOLDOWN_CS);
+			}
+		});
+
+	case LEVELING_FIELD_V2_PLANT_FUSIONS:
+		if (theTagSize < 4U)
+			return false;
+		return ApplyFieldWithSync(theTagData, theTagSize, [&](PortableSaveContext& c)
+		{
+			uint32_t aCount = 0;
+			c.SyncUInt32(aCount);
+			if (c.mFailed || aCount > static_cast<uint32_t>(DATA_ARRAY_MAX_SIZE) ||
+				(theTagSize - 4U) != aCount * LEVELING_V2_PLANT_FUSION_RECORD_SIZE)
+			{
+				c.mFailed = true;
+				return;
+			}
+			for (uint32_t i = 0; i < aCount; i++)
+			{
+				uint32_t aPlantId = 0;
+				uint8_t aFusionByte = 0;
+				c.SyncUInt32(aPlantId);
+				c.SyncUInt8(aFusionByte);
+				if (c.mFailed)
+					return;
+
+				Plant* aPlant = theBoard->mPlants.DataArrayTryToGet(aPlantId);
+				if (aPlant != nullptr)
+				{
+					const auto aFusion = static_cast<LevelingSystem::PlantFusionType>(aFusionByte);
+					// Only v2.0 fusion IDs (40..46) are active; map obsolete v1 IDs (1..35) or invalid values to FUSION_NONE.
+					aPlant->mFusionType = (LevelingSystem::IsValidFusionType(aFusion) &&
+						LevelingSystem::IsV2Fusion(aFusion))
+						? aFusion
+						: LevelingSystem::FUSION_NONE;
+				}
+			}
+		});
+
+	case LEVELING_FIELD_V2_PLANT_VOLLEY_COUNTERS:
+		if (theTagSize < 4U)
+			return false;
+		return ApplyFieldWithSync(theTagData, theTagSize, [&](PortableSaveContext& c)
+		{
+			uint32_t aCount = 0;
+			c.SyncUInt32(aCount);
+			if (c.mFailed || aCount > static_cast<uint32_t>(DATA_ARRAY_MAX_SIZE) ||
+				(theTagSize - 4U) != aCount * LEVELING_V2_PLANT_VOLLEY_RECORD_SIZE)
+			{
+				c.mFailed = true;
+				return;
+			}
+			for (uint32_t i = 0; i < aCount; i++)
+			{
+				uint32_t aPlantId = 0;
+				int32_t aVolleyCounter = 0;
+				c.SyncUInt32(aPlantId);
+				c.SyncInt32(aVolleyCounter);
+				if (c.mFailed)
+					return;
+
+				Plant* aPlant = theBoard->mPlants.DataArrayTryToGet(aPlantId);
+				if (aPlant != nullptr)
+				{
+					aPlant->mVolleyCounter = std::max(0, static_cast<int>(aVolleyCounter));
+				}
+			}
+		});
+
+	case LEVELING_FIELD_V2_ZOMBIE_LEVELS:
+		if (theTagSize < 4U)
+			return false;
+		return ApplyFieldWithSync(theTagData, theTagSize, [&](PortableSaveContext& c)
+		{
+			uint32_t aCount = 0;
+			c.SyncUInt32(aCount);
+			if (c.mFailed || aCount > static_cast<uint32_t>(DATA_ARRAY_MAX_SIZE) ||
+				(theTagSize - 4U) != aCount * LEVELING_V2_ZOMBIE_LEVEL_RECORD_SIZE)
+			{
+				c.mFailed = true;
+				return;
+			}
+			for (uint32_t i = 0; i < aCount; i++)
+			{
+				uint32_t aZombieId = 0;
+				uint8_t aLevelByte = 1U;
+				c.SyncUInt32(aZombieId);
+				c.SyncUInt8(aLevelByte);
+				if (c.mFailed)
+					return;
+
+				Zombie* aZombie = theBoard->mZombies.DataArrayTryToGet(aZombieId);
+				if (aZombie != nullptr)
+				{
+					const int aMaxLv = std::clamp(
+						LevelingSystem::GetZombieMaxAllowedLevel(aZombie->mZombieType),
+						1,
+						LevelingSystem::MAX_ENTITY_LEVEL);
+					aZombie->mZombieLevel = static_cast<uint8_t>(
+						std::clamp(static_cast<int>(aLevelByte), 1, aMaxLv));
+				}
+			}
+		});
+
+	case LEVELING_FIELD_V2_ZOMBIE_FROST_BUILDUP:
+		if (theTagSize < 4U)
+			return false;
+		return ApplyFieldWithSync(theTagData, theTagSize, [&](PortableSaveContext& c)
+		{
+			uint32_t aCount = 0;
+			c.SyncUInt32(aCount);
+			if (c.mFailed || aCount > static_cast<uint32_t>(DATA_ARRAY_MAX_SIZE) ||
+				(theTagSize - 4U) != aCount * LEVELING_V2_ZOMBIE_FROST_BUILDUP_RECORD_SIZE)
+			{
+				c.mFailed = true;
+				return;
+			}
+			for (uint32_t i = 0; i < aCount; i++)
+			{
+				uint32_t aZombieId = 0;
+				int32_t aFrostBuildup = 0;
+				c.SyncUInt32(aZombieId);
+				c.SyncInt32(aFrostBuildup);
+				if (c.mFailed)
+					return;
+
+				Zombie* aZombie = theBoard->mZombies.DataArrayTryToGet(aZombieId);
+				if (aZombie != nullptr)
+				{
+					aZombie->mFrostBuildup = std::clamp(
+						static_cast<int>(aFrostBuildup),
+						0,
+						LEVELING_V2_ZOMBIE_CC_MAX_VALUE);
+				}
+			}
+		});
+
+	case LEVELING_FIELD_V2_ZOMBIE_FROST_IMMUNE:
+		if (theTagSize < 4U)
+			return false;
+		return ApplyFieldWithSync(theTagData, theTagSize, [&](PortableSaveContext& c)
+		{
+			uint32_t aCount = 0;
+			c.SyncUInt32(aCount);
+			if (c.mFailed || aCount > static_cast<uint32_t>(DATA_ARRAY_MAX_SIZE) ||
+				(theTagSize - 4U) != aCount * LEVELING_V2_ZOMBIE_FROST_IMMUNE_RECORD_SIZE)
+			{
+				c.mFailed = true;
+				return;
+			}
+			for (uint32_t i = 0; i < aCount; i++)
+			{
+				uint32_t aZombieId = 0;
+				int32_t aImmuneTimer = 0;
+				c.SyncUInt32(aZombieId);
+				c.SyncInt32(aImmuneTimer);
+				if (c.mFailed)
+					return;
+
+				Zombie* aZombie = theBoard->mZombies.DataArrayTryToGet(aZombieId);
+				if (aZombie != nullptr)
+				{
+					aZombie->mFrostFreezeImmuneTimer = std::clamp(
+						static_cast<int>(aImmuneTimer),
+						0,
+						LEVELING_V2_ZOMBIE_CC_MAX_VALUE);
+				}
+			}
+		});
+
+	case LEVELING_FIELD_V2_ZOMBIE_BUTTER_IMMUNE:
+		if (theTagSize < 4U)
+			return false;
+		return ApplyFieldWithSync(theTagData, theTagSize, [&](PortableSaveContext& c)
+		{
+			uint32_t aCount = 0;
+			c.SyncUInt32(aCount);
+			if (c.mFailed || aCount > static_cast<uint32_t>(DATA_ARRAY_MAX_SIZE) ||
+				(theTagSize - 4U) != aCount * LEVELING_V2_ZOMBIE_BUTTER_IMMUNE_RECORD_SIZE)
+			{
+				c.mFailed = true;
+				return;
+			}
+			for (uint32_t i = 0; i < aCount; i++)
+			{
+				uint32_t aZombieId = 0;
+				int32_t aImmuneTimer = 0;
+				c.SyncUInt32(aZombieId);
+				c.SyncInt32(aImmuneTimer);
+				if (c.mFailed)
+					return;
+
+				Zombie* aZombie = theBoard->mZombies.DataArrayTryToGet(aZombieId);
+				if (aZombie != nullptr)
+				{
+					aZombie->mButterStunImmuneTimer = std::clamp(
+						static_cast<int>(aImmuneTimer),
+						0,
+						LEVELING_V2_ZOMBIE_CC_MAX_VALUE);
+				}
+			}
+		});
+
+	default:
+		// Skip unknown future TLV tags cleanly.
+		return true;
+	}
+}
+
+static bool ReadLevelingChunkV4(
+	const uint8_t* theData,
+	size_t theSize,
+	Board* theBoard,
+	std::vector<uint32_t>& outTag4PlantIds,
+	std::vector<uint32_t>& outTag5ZombieIds)
+{
+	if (theSize < 4)
+		return false;
+
+	TLVReader aReader(theData, theSize);
+	uint32_t aChunkVersion = 0;
+	if (!aReader.ReadU32(aChunkVersion))
+		return false;
+	if (aChunkVersion != SAVE4_CHUNK_VERSION)
+		return false;
+
+	outTag4PlantIds.clear();
+	outTag5ZombieIds.clear();
+
+	bool aApplied = false;
+	while (aReader.mOk && aReader.mSize - aReader.mPos >= 8)
+	{
+		uint32_t aFieldId = 0;
+		uint32_t aFieldSize = 0;
+		if (!aReader.ReadU32(aFieldId) || !aReader.ReadU32(aFieldSize))
+			return false;
+		if (aFieldSize > aReader.mSize - aReader.mPos)
+			return false;
+		const uint8_t* aFieldData = nullptr;
+		if (!aReader.ReadBytes(aFieldData, aFieldSize))
+			return false;
+
+		if (aFieldId == 1U)
+		{
+			if (aFieldSize < 4U)
+				return false;
+			TLVReader aInnerReader(aFieldData, aFieldSize);
+			uint32_t aBlobSize = 0;
+			if (!aInnerReader.ReadU32(aBlobSize))
+				return false;
+			if (aBlobSize != aInnerReader.mSize - aInnerReader.mPos)
+				return false;
+
+			ResetBoardLevelingState(theBoard);
+			outTag4PlantIds.clear();
+			outTag5ZombieIds.clear();
+
+			TLVReader aBlobReader(aFieldData + aInnerReader.mPos, aBlobSize);
+			while (aBlobReader.mOk && aBlobReader.mSize - aBlobReader.mPos >= 8)
+			{
+				uint32_t aTagId = 0;
+				uint32_t aTagSize = 0;
+				if (!aBlobReader.ReadU32(aTagId) || !aBlobReader.ReadU32(aTagSize))
+					return false;
+				if (aTagSize > aBlobReader.mSize - aBlobReader.mPos)
+					return false;
+				const uint8_t* aTagData = nullptr;
+				if (!aBlobReader.ReadBytes(aTagData, aTagSize))
+					return false;
+
+				if (!ApplyLevelingTagV4(aTagId, aTagData, aTagSize, theBoard, &outTag4PlantIds, &outTag5ZombieIds))
+					return false;
+			}
+			aApplied = true;
+		}
+	}
+
+	if (aApplied)
+	{
+		std::sort(outTag4PlantIds.begin(), outTag4PlantIds.end());
+		std::sort(outTag5ZombieIds.begin(), outTag5ZombieIds.end());
+	}
+
+	return aApplied;
+}
+
+static void RefreshLoadedLevelingStats(
+	Board* theBoard,
+	const std::vector<uint32_t>& theTag4PlantIds,
+	const std::vector<uint32_t>& theTag5ZombieIds)
+{
+	(void)theTag5ZombieIds;
+	// Recompute pure Plant Lv.1-5 max HP from explicit Tag 4 base stats and clamp HP downward.
+	if (theBoard->IsPlantLevelingActive())
+	{
+		for (uint32_t aPlantId : theTag4PlantIds)
+		{
+			Plant* aPlant = theBoard->mPlants.DataArrayTryToGet(aPlantId);
+			if (aPlant == nullptr || aPlant->mBaseMaxHealth <= 0)
+				continue;
+			const SeedType aEffectiveSeed = (aPlant->mSeedType == SeedType::SEED_IMITATER &&
+				aPlant->mImitaterType != SeedType::SEED_NONE)
+				? aPlant->mImitaterType
+				: aPlant->mSeedType;
+			const float aMult = LevelingSystem::GetPlantMaxHealthMultForSeed(
+				aEffectiveSeed, aPlant->mPlantLevel, aPlant->mFusionType);
+			aPlant->mPlantMaxHealth = std::max(1, FloatRoundToInt(static_cast<float>(aPlant->mBaseMaxHealth) * aMult));
+			if (aPlant->mPlantHealth > aPlant->mPlantMaxHealth)
+				aPlant->mPlantHealth = aPlant->mPlantMaxHealth;
+		}
+	}
+}
+
 typedef void (*ChunkSyncFn)(PortableSaveContext&, Board*);
 
 static ChunkSyncFn GetChunkSyncFn(uint32_t theChunkType)
@@ -1980,6 +3124,8 @@ static ChunkSyncFn GetChunkSyncFn(uint32_t theChunkType)
 		return SyncChallengePortable;
 	case SAVE4_CHUNK_MUSIC:
 		return SyncMusicPortable;
+	// SAVE4_CHUNK_LEVELING is handled by WriteLevelingChunkV4 / ReadLevelingChunkV4
+	// so it always applies after PLANTS, ZOMBIES, and PROJECTILES with strict bounds checks.
 	default:
 		return nullptr;
 	}
@@ -2242,6 +3388,9 @@ static bool LawnLoadGameV4(Board* theBoard, const std::string& theFilePath)
 
 	TLVReader aReader(aPayload, aHeader.mPayloadSize);
 	bool aBaseLoaded = false;
+	const uint8_t* aLevelingChunkData = nullptr;
+	uint32_t aLevelingChunkSize = 0;
+	bool aHasLevelingChunk = false;
 	while (aReader.mOk && aReader.mPos < aReader.mSize)
 	{
 		uint32_t aChunkType = 0;
@@ -2252,6 +3401,14 @@ static bool LawnLoadGameV4(Board* theBoard, const std::string& theFilePath)
 		if (!aReader.ReadBytes(aChunkData, aChunkSize))
 			break;
 
+		if (aChunkType == SAVE4_CHUNK_LEVELING)
+		{
+			aLevelingChunkData = aChunkData;
+			aLevelingChunkSize = aChunkSize;
+			aHasLevelingChunk = true;
+			continue;
+		}
+
 		if (!ReadChunkV4(aChunkType, aChunkData, aChunkSize, theBoard))
 			return false;
 		if (aChunkType == SAVE4_CHUNK_BOARD_BASE)
@@ -2261,7 +3418,26 @@ static bool LawnLoadGameV4(Board* theBoard, const std::string& theFilePath)
 	if (!aBaseLoaded)
 		return false;
 
+	std::vector<uint32_t> aLevelingTag4PlantIds;
+	std::vector<uint32_t> aLevelingTag5ZombieIds;
+	if (aHasLevelingChunk)
+	{
+		if (!ReadLevelingChunkV4(aLevelingChunkData, aLevelingChunkSize, theBoard,
+			aLevelingTag4PlantIds, aLevelingTag5ZombieIds))
+		{
+			return false;
+		}
+	}
+	else
+	{
+		ResetBoardLevelingState(theBoard);
+	}
+
 	FixBoardAfterLoad(theBoard);
+	if (aHasLevelingChunk)
+	{
+		RefreshLoadedLevelingStats(theBoard, aLevelingTag4PlantIds, aLevelingTag5ZombieIds);
+	}
 	theBoard->mApp->mGameScene = GameScenes::SCENE_PLAYING;
 	return true;
 }
@@ -2787,6 +3963,10 @@ bool LawnSaveGame(Board* theBoard, const std::string& theFilePath)
 	if (!WriteChunkV4(aPayload, SAVE4_CHUNK_SEEDPACKETS, theBoard)) return false;
 	if (!WriteChunkV4(aPayload, SAVE4_CHUNK_CHALLENGE, theBoard)) return false;
 	if (!WriteChunkV4(aPayload, SAVE4_CHUNK_MUSIC, theBoard)) return false;
+	if (ShouldWriteLevelingChunkV4(theBoard))
+	{
+		if (!WriteLevelingChunkV4(aPayload, theBoard)) return false;
+	}
 
 	SaveFileHeaderV4 aHeader{};
 	memcpy(aHeader.mMagic, SAVE_FILE_MAGIC_V4, sizeof(aHeader.mMagic));

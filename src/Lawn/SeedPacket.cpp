@@ -29,6 +29,7 @@
 #include "CursorObject.h"
 #include "../Resources.h"
 #include "MessageWidget.h"
+#include "System/LevelingVfx.h"
 #include "graphics/Font.h"
 #include "../PvzpLib/FilterEffect.h"
 #include "misc/SexyMatrix.h"
@@ -37,6 +38,14 @@
 
 constexpr const int SLOT_MACHINE_TIME = 400;
 constexpr const int CONVEYOR_SPEED = 4;
+
+namespace
+{
+bool SeedRequirementsMetOrV2FusionHost(Board* theBoard, SeedType theSeedType)
+{
+	return theBoard && theBoard->PlantingRequirementsMet(theSeedType);
+}
+} // namespace
 
 SeedPacket::SeedPacket()
 {
@@ -679,12 +688,46 @@ void SeedPacket::Draw(Graphics* g)
 		{
 			aPercentDark = 0.0f;
 		}
-		else if ((!mBoard->CanTakeSunMoney(aCost) && aDrawCost) || aPercentDark > 1.0f || !mBoard->PlantingRequirementsMet(aUseSeedType))
+		else if ((!mBoard->CanTakeSunMoney(aCost) && aDrawCost) || aPercentDark > 1.0f || !SeedRequirementsMetOrV2FusionHost(mBoard, aUseSeedType))
 		{
 			aGrayness = 128;
 		}
 
 		DrawSeedPacket(g, mOffsetX, 0.0f, mPacketType, mImitaterType, aPercentDark, aGrayness, aDrawCost, true);
+
+		if (mPacketType != SeedType::SEED_NONE &&
+			mIndex >= 0 && mIndex < 10 &&
+			mBoard &&
+			mBoard->mApp->mGameScene == GameScenes::SCENE_PLAYING &&
+			!mBoard->HasConveyorBeltSeedBank() &&
+			!mApp->IsSlotMachineLevel() &&
+			Sexy::FONT_PICO129)
+		{
+			static constexpr const char* kPacketKeyLabels[10] = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "0" };
+			const bool aSelected =
+				(mBoard->mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_BANK &&
+				 mBoard->mCursorObject->mSeedBankIndex == mIndex);
+			const bool aReady = CanPickUp();
+			const int aKeyX = mOffsetX + 2;
+			const int aKeyY = 41;
+			const int aKeyW = 11;
+			const int aKeyH = 12;
+
+			GraphicsStateGuard aKeyGuard(*g);
+			LevelingVfx::DrawRoundedPanel(
+				g, aKeyX, aKeyY, aKeyW, aKeyH, 3,
+				aSelected ? Color(96, 68, 22, 246) : (aReady ? Color(36, 26, 18, 230) : Color(24, 19, 15, 200)),
+				aSelected ? Color(54, 36, 10, 248) : Color(18, 13, 9, 236),
+				aSelected ? Color(255, 226, 108, 250) : (aReady ? Color(204, 174, 114, 212) : Color(118, 104, 86, 156)),
+				Color(255, 244, 208, aSelected ? 78 : (aReady ? 44 : 18)));
+			PvzpDrawString(
+				g, kPacketKeyLabels[mIndex],
+				aKeyX + 6,
+				aKeyY + Sexy::FONT_PICO129->GetAscent() + 1,
+				Sexy::FONT_PICO129,
+				aSelected ? Color(255, 242, 164) : (aReady ? Color(248, 238, 208) : Color(172, 162, 144)),
+				DrawStringJustification::DS_ALIGN_CENTER);
+		}
 	}
 }
 
@@ -719,7 +762,7 @@ bool SeedPacket::CanPickUp()
 			return false;
 		}
 
-		if (!mBoard->PlantingRequirementsMet(aUseSeedType))
+		if (!SeedRequirementsMetOrV2FusionHost(mBoard, aUseSeedType))
 		{
 			return false;
 		}
@@ -775,7 +818,7 @@ void SeedPacket::MouseDown([[maybe_unused]] int x, [[maybe_unused]] int y, [[may
 			return;
 		}
 
-		if (!mBoard->PlantingRequirementsMet(aUseSeedType))
+		if (!SeedRequirementsMetOrV2FusionHost(mBoard, aUseSeedType))
 		{
 			mApp->PlaySample(SOUND_BUZZER);
 			switch (aUseSeedType)
@@ -1129,7 +1172,8 @@ void SeedPacket::SetPacketType(SeedType theSeedType, SeedType theImitaterType)
 		mApp->IsIZombieLevel() || mApp->IsScaryPotterLevel() || mApp->IsWhackAZombieLevel() || (mApp->IsSurvivalMode() && mBoard->mChallenge->mSurvivalStage > 0))
 		return;
 
-	if ((Plant::IsUpgrade(aUseSeedType) && !gLawnApp->IsSurvivalMode()) || Plant::GetRefreshTime(mPacketType, mImitaterType) == 5000)
+	const int aBaseRefreshTime = GetPlantDefinition(aUseSeedType).mRefreshTime;
+	if ((Plant::IsUpgrade(aUseSeedType) && !gLawnApp->IsSurvivalMode()) || aBaseRefreshTime == 5000)
 	{
 		mRefreshTime = 3500;
 		mRefreshing = true;
@@ -1141,7 +1185,7 @@ void SeedPacket::SetPacketType(SeedType theSeedType, SeedType theImitaterType)
 		mRefreshing = true;
 		mActive = false;
 	}
-	else if (Plant::GetRefreshTime(mPacketType, mImitaterType) == 3000)
+	else if (aBaseRefreshTime == 3000)
 	{
 		mRefreshTime = 2000;
 		mRefreshing = true;

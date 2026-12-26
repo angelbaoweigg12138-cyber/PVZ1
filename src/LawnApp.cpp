@@ -256,6 +256,7 @@ void LawnApp::ShutdownHook()
 
 void LawnApp::KillBoard()
 {
+	mGameSpeedMultiplier = 1;
 	FinishModelessDialogs();
 	KillSeedChooserScreen();
 	if (mBoard)
@@ -1582,9 +1583,29 @@ void LawnApp::UpdateFrames()
 	{
 		aUpdateCount = 20;
 	}
+	else if (!mPlayingDemoBuffer &&
+		mGameSpeedMultiplier > 1 &&
+		mGameScene == GameScenes::SCENE_PLAYING &&
+		mBoard &&
+		!mBoard->mPaused &&
+		GetDialogCount() == 0 &&
+		!mBoard->mLevelComplete &&
+		mBoard->mBoardFadeOutCounter < 0 &&
+		mCrazyDaveState == CrazyDaveState::CRAZY_DAVE_OFF)
+	{
+		aUpdateCount = std::clamp(mGameSpeedMultiplier, 1, 3);
+	}
 
 	for (int i = 0; i < aUpdateCount; i++)
 	{
+		if (i > 0 && !gFastMo &&
+			(!mBoard || mBoard->mPaused || mBoard->mLevelComplete ||
+			 mBoard->mBoardFadeOutCounter >= 0 || mGameScene != GameScenes::SCENE_PLAYING ||
+			 GetDialogCount() > 0 || mCrazyDaveState != CrazyDaveState::CRAZY_DAVE_OFF))
+		{
+			break;
+		}
+
 		mAppCounter++;
 
 		if (mBoard)
@@ -1598,9 +1619,29 @@ void LawnApp::UpdateFrames()
 
 		SexyApp::UpdateFrames();
 
-		mMusic->MusicUpdate();
+		if (i == 0 || gFastMo)
+		{
+			mMusic->MusicUpdate();
+		}
 
 		CheckForGameEnd();
+	}
+}
+
+void LawnApp::SetGameSpeedMultiplier(int theMultiplier)
+{
+	mGameSpeedMultiplier = std::clamp(theMultiplier, 1, 3);
+}
+
+void LawnApp::CycleGameSpeed()
+{
+	if (mGameSpeedMultiplier < 1 || mGameSpeedMultiplier >= 3)
+	{
+		mGameSpeedMultiplier = 1;
+	}
+	else
+	{
+		mGameSpeedMultiplier++;
 	}
 }
 

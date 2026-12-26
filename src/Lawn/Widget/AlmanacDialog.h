@@ -23,8 +23,10 @@
 #define PVZP_LAWN_WIDGET_ALMANACDIALOG_H
 
 #include "LawnDialog.h"
+#include "../System/LevelingSystem.h"
 #include <array>
 #include <memory>
+#include <string>
 
 constexpr const int NUM_ALMANAC_SEEDS = 49;
 constexpr const int NUM_ALMANAC_ZOMBIES = 26;
@@ -51,7 +53,11 @@ private:
 		ALMANAC_BUTTON_CLOSE = 0,
 		ALMANAC_BUTTON_PLANT = 1,
 		ALMANAC_BUTTON_ZOMBIE = 2,
-		ALMANAC_BUTTON_INDEX = 3
+		ALMANAC_BUTTON_INDEX = 3,
+		ALMANAC_BUTTON_TAB_VANILLA = 4,
+		ALMANAC_BUTTON_TAB_FUSION = 5,
+		ALMANAC_BUTTON_CARD_STATS = 6,
+		ALMANAC_BUTTON_CARD_FLAVOR = 7
 	};
 
 public:
@@ -67,6 +73,16 @@ public:
 	std::unique_ptr<Plant>		mPlant;
 	std::unique_ptr<Zombie>		mZombie;
 	std::array<std::unique_ptr<Zombie>, 400>	mZombiePerfTest;
+	bool						mShowFusionTab;
+	bool						mShowGrowthStats;
+	LevelingSystem::PlantFusionType	mSelectedFusion;
+	int							mDescScrollY;
+	int							mDescContentHeight;
+	int							mDescViewHeight;
+	bool						mDraggingDesc;
+	int							mDragLastY;
+	int							mPressedFooterButton;
+	int							mAnimCounter;
 
 public:
 	AlmanacDialog(LawnApp* theApp);
@@ -91,8 +107,24 @@ public:
 	ZombieType					ZombieHitTest(int x, int y);
 	void						MouseUp(int x, int y, int theClickCount) override;
 	void						MouseDown(int x, int y, int theClickCount) override;
+	void						MouseDrag(int x, int y) override;
+	void						MouseWheel(int theDelta) override;
 	void						KeyDown(KeyCode theKey) override;
 //	virtual void				KeyChar(char theChar);
+
+	void						ResetDescScroll();
+	void						ClampDescScroll();
+	Rect						GetDescClipRect() const;
+	Rect						GetFooterButtonVisualRect(int theButtonId) const;
+	Rect						GetFooterButtonHitRect(int theButtonId) const;
+	bool						IsFooterButtonVisible(int theButtonId) const;
+	int							FooterButtonHitTest(int x, int y) const;
+	LevelingSystem::PlantFusionType	FusionCardHitTest(int x, int y) const;
+	SeedType					FusionIngredientHitTest(int x, int y) const;
+	void						DrawFooterToggleButton(Graphics* g, int theButtonId, const std::string& theLabel, bool theActive, bool theHovered, bool thePressed);
+	void						DrawClippedDescription(Graphics* g, const std::string& theText, const Rect& theRect, DrawStringJustification theAlign);
+	void						DrawFusionGrid(Graphics* g, bool theIsChinese);
+	void						DrawFusionDetailCard(Graphics* g, bool theIsChinese);
 
 	static ZombieType			GetZombieType(int theIndex);
 	void				ShowPlant(SeedType theSeedType);

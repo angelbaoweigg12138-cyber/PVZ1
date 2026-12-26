@@ -23,18 +23,106 @@
  */
 
 #include "ImageFont.h"
+#include "FallbackFont.h"
 #include "Graphics.h"
 #include "Image.h"
 #include "SexyAppBase.h"
 #include "MemoryImage.h"
 #include "FileSystem.h"
 #include <algorithm>
+#include <cmath>
 #include <mutex>
 #include <format>
 #include <memory>
 #include <utility>
 
 using namespace Sexy;
+
+namespace
+{
+
+Color ComputeLayerFallbackTint(MemoryImage* theImage)
+{
+	if (theImage == nullptr || theImage->mWidth <= 0 || theImage->mHeight <= 0)
+		return Color::White;
+
+	const size_t aPixelCount = static_cast<size_t>(theImage->mWidth) * static_cast<size_t>(theImage->mHeight);
+	uint64_t aBrightR = 0;
+	uint64_t aBrightG = 0;
+	uint64_t aBrightB = 0;
+	uint64_t aBrightCount = 0;
+	uint64_t anOpaqueR = 0;
+	uint64_t anOpaqueG = 0;
+	uint64_t anOpaqueB = 0;
+	uint64_t anOpaqueCount = 0;
+
+	auto aSamplePixel = [&](uint32_t thePixel)
+	{
+		const uint32_t anAlpha = thePixel >> 24;
+		if (anAlpha < 200)
+			return;
+
+		const uint32_t aR = (thePixel >> 16) & 0xFFu;
+		const uint32_t aG = (thePixel >> 8) & 0xFFu;
+		const uint32_t aB = thePixel & 0xFFu;
+
+		anOpaqueR += aR;
+		anOpaqueG += aG;
+		anOpaqueB += aB;
+		++anOpaqueCount;
+
+		const uint32_t aLum = (aR * 77u + aG * 150u + aB * 29u) >> 8;
+		if (aLum >= 48u)
+		{
+			aBrightR += aR;
+			aBrightG += aG;
+			aBrightB += aB;
+			++aBrightCount;
+		}
+	};
+
+	if (theImage->mBits != nullptr)
+	{
+		const uint32_t* aBits = theImage->mBits.get();
+		for (size_t i = 0; i < aPixelCount; ++i)
+			aSamplePixel(aBits[i]);
+	}
+	else if (theImage->mColorTable != nullptr && theImage->mColorIndices != nullptr)
+	{
+		const uint32_t* aTable = theImage->mColorTable.get();
+		const uint8_t* aIndices = theImage->mColorIndices.get();
+		for (size_t i = 0; i < aPixelCount; ++i)
+			aSamplePixel(aTable[aIndices[i]]);
+	}
+	else
+	{
+		return Color::White;
+	}
+
+	if (aBrightCount > 0)
+	{
+		const int aR = static_cast<int>(aBrightR / aBrightCount);
+		const int aG = static_cast<int>(aBrightG / aBrightCount);
+		const int aB = static_cast<int>(aBrightB / aBrightCount);
+		if (aR >= 220 && aG >= 220 && aB >= 220)
+			return Color::White;
+		return Color(aR, aG, aB, 255);
+	}
+
+	if (anOpaqueCount > 0)
+	{
+		return Color(
+			static_cast<int>(anOpaqueR / anOpaqueCount),
+			static_cast<int>(anOpaqueG / anOpaqueCount),
+			static_cast<int>(anOpaqueB / anOpaqueCount),
+			255
+		);
+	}
+
+	return Color::White;
+}
+
+} // namespace
 
 DataElement::DataElement() :
 	mIsList(false)
@@ -115,17 +203,20 @@ FontLayer::FontLayer(FontData* theFontData)
 	mDefaultHeight = 0;
 	mColorMult = Color::White;
 	mColorAdd = Color(0, 0, 0, 0);
+	mFallbackTint = Color::White;
 	mLineSpacingOffset = 0;
 	mBaseOrder = 0;
 }
 
 FontLayer::FontLayer(const FontLayer& theFontLayer) :
 	mFontData(theFontLayer.mFontData),
+	mLayerName(theFontLayer.mLayerName),
 	mRequiredTags(theFontLayer.mRequiredTags),
 	mExcludedTags(theFontLayer.mExcludedTags),
 	mCharDataMap(theFontLayer.mCharDataMap),
 	mColorMult(theFontLayer.mColorMult),
 	mColorAdd(theFontLayer.mColorAdd),
+	mFallbackTint(theFontLayer.mFallbackTint),
 	mImage(theFontLayer.mImage),
 	mDrawMode(theFontLayer.mDrawMode),
 	mOffset(theFontLayer.mOffset),
@@ -149,6 +240,15 @@ CharData* FontLayer::GetCharData(char32_t theChar)
 	{
 		anItr = mCharDataMap.insert(CharDataMap::value_type(theChar, CharData())).first;
 	}
+
+	return &anItr->second;
+}
+
+const CharData* FontLayer::FindCharData(char32_t theChar) const
+{
+	auto anItr = mCharDataMap.find(theChar);
+	if (anItr == mCharDataMap.end())
+		return nullptr;
 
 	return &anItr->second;
 }
@@ -417,6 +517,7 @@ bool FontData::HandleCommand(const ListDataElement& theParams)
 
 				mFontLayerList.push_back(FontLayer(this));
 				FontLayer* aFontLayer = &mFontLayerList.back();
+				aFontLayer->mLayerName = aLayerName;
 
 				if (!mFontLayerMap.insert(FontLayerMap::value_type(aLayerName, aFontLayer)).second)
 				{
@@ -441,6 +542,7 @@ bool FontData::HandleCommand(const ListDataElement& theParams)
 
 				mFontLayerList.push_back(FontLayer(*aSourceLayer));
 				FontLayer* aFontLayer = &mFontLayerList.back();
+				aFontLayer->mLayerName = aLayerName;
 
 				if (!mFontLayerMap.insert(FontLayerMap::value_type(aLayerName, aFontLayer)).second)
 				{
@@ -579,6 +681,7 @@ bool FontData::HandleCommand(const ListDataElement& theParams)
 
 				if ((Image*)anImage != nullptr)
 				{
+					aLayer->mFallbackTint = ComputeLayerFallbackTint(anImage);
 #ifndef PVZP_LOW_MEMORY
 					if (isNew)
 						anImage->Palletize();
@@ -1361,6 +1464,32 @@ int ImageFont::CharWidthKern(char32_t theChar, char32_t thePrevChar)
 	if (thePrevChar != 0)
 		thePrevChar = GetMappedChar(thePrevChar);
 
+	if (ShouldUseFallback(theChar))
+	{
+		const uint16_t aPixelSize = GetFallbackPixelSize();
+		const bool aBold = IsFallbackBold(aPixelSize);
+		const int anAdvance = FallbackFont::GetCharAdvance(theChar, aPixelSize, aBold);
+
+		aMaxXPos = anAdvance;
+		if (thePrevChar != 0)
+		{
+			for (const ActiveFontLayer& anActiveLayer : mActiveLayerList)
+			{
+				const FontLayer* aBaseLayer = anActiveLayer.mBaseFontLayer;
+				double aScale = mScale;
+				if (aBaseLayer->mPointSize != 0)
+					aScale *= static_cast<double>(mPointSize) / static_cast<double>(aBaseLayer->mPointSize);
+
+				const int aSpacing = (aScale == 1.0)
+					? aBaseLayer->mSpacing
+					: static_cast<int>(aBaseLayer->mSpacing * aScale);
+				aMaxXPos = std::max(aMaxXPos, anAdvance + aSpacing);
+			}
+		}
+
+		return aMaxXPos;
+	}
+
 	ActiveFontLayerList::iterator anItr = mActiveLayerList.begin();
 	while (anItr != mActiveLayerList.end())
 	{
@@ -1373,29 +1502,36 @@ int ImageFont::CharWidthKern(char32_t theChar, char32_t thePrevChar)
 
 		int aLayerPointSize = anActiveFontLayer->mBaseFontLayer->mPointSize;
 
-		CharData* aCharData = anActiveFontLayer->mBaseFontLayer->GetCharData(theChar);
-		CharData* aPrevCharData = thePrevChar != 0 ? anActiveFontLayer->mBaseFontLayer->GetCharData(thePrevChar) : nullptr;
+		const CharData* aCharData = anActiveFontLayer->mBaseFontLayer->FindCharData(theChar);
+		const CharData* aPrevCharData = thePrevChar != 0 ? anActiveFontLayer->mBaseFontLayer->FindCharData(thePrevChar) : nullptr;
+
+		const int aRawWidth = (aCharData != nullptr) ? aCharData->mWidth : 0;
+		int aKernOffset = 0;
+		if (aPrevCharData != nullptr)
+		{
+			auto aKernItr = aPrevCharData->mKerningOffsets.find(theChar);
+			if (aKernItr != aPrevCharData->mKerningOffsets.end())
+				aKernOffset = aKernItr->second;
+		}
 
 		if (aLayerPointSize == 0)
 		{
-			aCharWidth = aCharData->mWidth * mScale;
+			aCharWidth = static_cast<int>(aRawWidth * mScale);
 
 			if (thePrevChar != 0)
 			{
-				aSpacing = (anActiveFontLayer->mBaseFontLayer->mSpacing +
-					aPrevCharData->mKerningOffsets[theChar]) * mScale;
+				aSpacing = static_cast<int>((anActiveFontLayer->mBaseFontLayer->mSpacing + aKernOffset) * mScale);
 			}
 			else
 				aSpacing = 0;
 		}
 		else
 		{
-			aCharWidth = (aCharData->mWidth * aPointSize / aLayerPointSize);
+			aCharWidth = static_cast<int>(aRawWidth * aPointSize / aLayerPointSize);
 
 			if (thePrevChar != 0)
 			{
-				aSpacing = (anActiveFontLayer->mBaseFontLayer->mSpacing +
-					aPrevCharData->mKerningOffsets[theChar]) * aPointSize / aLayerPointSize;
+				aSpacing = static_cast<int>((anActiveFontLayer->mBaseFontLayer->mSpacing + aKernOffset) * aPointSize / aLayerPointSize);
 			}
 			else
 				aSpacing = 0;
@@ -1468,6 +1604,84 @@ void ImageFont::DrawStringEx(Graphics* g, int theX, int theY, std::string_view t
 
 		int aMaxXPos = aCurXPos;
 
+		if (ShouldUseFallback(aChar))
+		{
+			const uint16_t aPixelSize = GetFallbackPixelSize();
+			const bool aBold = IsFallbackBold(aPixelSize);
+			const int aFallbackAdvance = FallbackFont::GetCharAdvance(aChar, aPixelSize, aBold);
+
+			int aLayerOrderOffset = 0;
+			for (ActiveFontLayerList::iterator anItr = mActiveLayerList.begin(); anItr != mActiveLayerList.end(); ++anItr, ++aLayerOrderOffset)
+			{
+				ActiveFontLayer* anActiveFontLayer = &*anItr;
+				const FontLayer* aBaseLayer = anActiveFontLayer->mBaseFontLayer;
+
+				double aScale = mScale;
+				if (aBaseLayer->mPointSize != 0)
+					aScale *= static_cast<double>(mPointSize) / static_cast<double>(aBaseLayer->mPointSize);
+
+				const bool aIsOutline = IsOutlineLayer(aBaseLayer);
+				FallbackGlyph aGlyph;
+				const bool aHasGlyph = FallbackFont::GetGlyph(aChar, aPixelSize, aBold, aIsOutline, aGlyph);
+				const int aCharWidth = aHasGlyph ? aGlyph.mAdvance : aFallbackAdvance;
+				const int aSpacing = (aNextChar != 0)
+					? ((aScale == 1.0) ? aBaseLayer->mSpacing : static_cast<int>(aBaseLayer->mSpacing * aScale))
+					: 0;
+
+				if (aHasGlyph && aGlyph.mHasImage && aGlyph.mImage != nullptr && aCurPoolIdx < POOL_SIZE)
+				{
+					const int aLayerOffsetX = (aScale == 1.0) ? aBaseLayer->mOffset.mX : static_cast<int>(aBaseLayer->mOffset.mX * aScale);
+					const int aLayerOffsetY = (aScale == 1.0) ? aBaseLayer->mOffset.mY : static_cast<int>(aBaseLayer->mOffset.mY * aScale);
+					const int anImageX = aCurXPos + aLayerOffsetX + aGlyph.mOffsetX;
+					const int anImageY = theY + aLayerOffsetY + aGlyph.mOffsetY;
+
+					Color aColor;
+					aColor.mRed = std::min((theColor.mRed * aBaseLayer->mColorMult.mRed / 255) + aBaseLayer->mColorAdd.mRed, 255);
+					aColor.mGreen = std::min((theColor.mGreen * aBaseLayer->mColorMult.mGreen / 255) + aBaseLayer->mColorAdd.mGreen, 255);
+					aColor.mBlue = std::min((theColor.mBlue * aBaseLayer->mColorMult.mBlue / 255) + aBaseLayer->mColorAdd.mBlue, 255);
+					aColor.mAlpha = std::min((theColor.mAlpha * aBaseLayer->mColorMult.mAlpha / 255) + aBaseLayer->mColorAdd.mAlpha, 255);
+
+					aColor.mRed = (aColor.mRed * aBaseLayer->mFallbackTint.mRed) / 255;
+					aColor.mGreen = (aColor.mGreen * aBaseLayer->mFallbackTint.mGreen) / 255;
+					aColor.mBlue = (aColor.mBlue * aBaseLayer->mFallbackTint.mBlue) / 255;
+
+					const int anOrder = aLayerOrderOffset + aBaseLayer->mBaseOrder;
+					RenderCommand* aRenderCommand = &gRenderCommandPool[aCurPoolIdx++];
+
+					aRenderCommand->mImage = aGlyph.mImage;
+					aRenderCommand->mColor = aColor;
+					aRenderCommand->mDest[0] = anImageX;
+					aRenderCommand->mDest[1] = anImageY;
+					aRenderCommand->mSrc[0] = aGlyph.mSrcRect.mX;
+					aRenderCommand->mSrc[1] = aGlyph.mSrcRect.mY;
+					aRenderCommand->mSrc[2] = aGlyph.mSrcRect.mWidth;
+					aRenderCommand->mSrc[3] = aGlyph.mSrcRect.mHeight;
+					aRenderCommand->mMode = aBaseLayer->mDrawMode;
+					aRenderCommand->mNext = nullptr;
+
+					const int anOrderIdx = std::clamp(anOrder + 128, 0, 255);
+					if (gRenderTail[anOrderIdx] == nullptr)
+					{
+						gRenderTail[anOrderIdx] = aRenderCommand;
+						gRenderHead[anOrderIdx] = aRenderCommand;
+					}
+					else
+					{
+						gRenderTail[anOrderIdx]->mNext = aRenderCommand;
+						gRenderTail[anOrderIdx] = aRenderCommand;
+					}
+
+					if (theDrawnAreas != nullptr)
+					{
+						theDrawnAreas->push_back(Rect(anImageX, anImageY, aGlyph.mSrcRect.mWidth, aGlyph.mSrcRect.mHeight));
+					}
+				}
+
+				aMaxXPos = std::max(aMaxXPos, aCurXPos + aCharWidth + aSpacing);
+			}
+		}
+		else
+		{
 		ActiveFontLayerList::iterator anItr = mActiveLayerList.begin();
 		int aLayerOrderOffset = 0; // To ensure the order of font rendering
 		while (anItr != mActiveLayerList.end())
@@ -1489,6 +1703,14 @@ void ImageFont::DrawStringEx(Graphics* g, int theX, int theY, std::string_view t
 
 			CharData* aCharData = anActiveFontLayer->mBaseFontLayer->GetCharData(aChar);
 
+			int aKernOffset = 0;
+			if (aNextChar != 0)
+			{
+				auto aKernItr = aCharData->mKerningOffsets.find(aNextChar);
+				if (aKernItr != aCharData->mKerningOffsets.end())
+					aKernOffset = aKernItr->second;
+			}
+
 			if (aScale == 1.0)
 			{
 				anImageX = aLayerXPos + anActiveFontLayer->mBaseFontLayer->mOffset.mX + aCharData->mOffset.mX;
@@ -1497,8 +1719,7 @@ void ImageFont::DrawStringEx(Graphics* g, int theX, int theY, std::string_view t
 
 				if (aNextChar != 0)
 				{
-					aSpacing = anActiveFontLayer->mBaseFontLayer->mSpacing +
-						aCharData->mKerningOffsets[aNextChar];
+					aSpacing = anActiveFontLayer->mBaseFontLayer->mSpacing + aKernOffset;
 				}
 				else
 					aSpacing = 0;
@@ -1511,8 +1732,7 @@ void ImageFont::DrawStringEx(Graphics* g, int theX, int theY, std::string_view t
 
 				if (aNextChar != 0)
 				{
-					aSpacing = (int)((anActiveFontLayer->mBaseFontLayer->mSpacing +
-						aCharData->mKerningOffsets[aNextChar]) * aScale);
+					aSpacing = (int)((anActiveFontLayer->mBaseFontLayer->mSpacing + aKernOffset) * aScale);
 				}
 				else
 					aSpacing = 0;
@@ -1571,6 +1791,7 @@ void ImageFont::DrawStringEx(Graphics* g, int theX, int theY, std::string_view t
 
 			anItr++;
 			aLayerOrderOffset++;
+		}
 		}
 
 		aCurXPos = aMaxXPos;
@@ -1696,4 +1917,72 @@ char32_t ImageFont::GetMappedChar(char32_t theChar)
 		return anItr->second;
 	}
 	return theChar;
+}
+
+bool ImageFont::ShouldUseFallback(char32_t theChar) const
+{
+	if (theChar < 0x80 || mActiveLayerList.empty() || !FallbackFont::IsAvailable())
+		return false;
+
+	for (const ActiveFontLayer& anActiveLayer : mActiveLayerList)
+	{
+		const CharData* aCharData = anActiveLayer.mBaseFontLayer->FindCharData(theChar);
+		if (aCharData != nullptr && (aCharData->mImageRect.mWidth > 0 || aCharData->mWidth > 0))
+			return false;
+	}
+
+	return true;
+}
+
+uint16_t ImageFont::GetFallbackPixelSize() const
+{
+	int aEffectiveAscent = mAscent - mAscentPadding;
+	if (aEffectiveAscent <= 0)
+		aEffectiveAscent = (mHeight > 0) ? (mHeight * 4) / 5 : static_cast<int>(std::lround(mPointSize * mScale));
+
+	const int aScaledPoint = static_cast<int>(std::lround(mPointSize * mScale));
+	const int aBaseSize = std::max(aEffectiveAscent, aScaledPoint);
+	const int aPixelSize = static_cast<int>(std::lround(aBaseSize * 0.90));
+	return static_cast<uint16_t>(std::clamp(aPixelSize, 12, 46));
+}
+
+bool ImageFont::IsFallbackBold(uint16_t thePixelSize) const
+{
+	if (thePixelSize >= 28)
+		return true;
+
+	if (mFontData == nullptr)
+		return false;
+
+	const std::string aUpperSource = StringToUpper(mFontData->mSourceFile);
+	return aUpperSource.find("BOLD") != std::string::npos ||
+		aUpperSource.find("TERROR") != std::string::npos ||
+		aUpperSource.find("DWARVEN") != std::string::npos;
+}
+
+bool ImageFont::IsOutlineLayer(const FontLayer* theLayer) const
+{
+	if (theLayer != nullptr)
+	{
+		const std::string& aName = theLayer->mLayerName;
+		if (aName.find("OUTLINE") != std::string::npos ||
+			aName.find("SHADOW") != std::string::npos ||
+			aName.find("GLOW") != std::string::npos ||
+			aName.find("STROKE") != std::string::npos)
+		{
+			return true;
+		}
+	}
+
+	if (mFontData != nullptr && mFontData->mFontLayerList.size() == 1)
+	{
+		const std::string aUpperSource = StringToUpper(mFontData->mSourceFile);
+		if (aUpperSource.find("OUTLINE") != std::string::npos ||
+			aUpperSource.find("OUTBACK") != std::string::npos)
+		{
+			return true;
+		}
+	}
+
+	return false;
 }

@@ -26,6 +26,8 @@
 #include "../../Resources.h"
 #include "../ToolTipWidget.h"
 #include "../System/PlayerInfo.h"
+#include "../System/LevelingSystem.h"
+#include "../System/LevelingVfx.h"
 #include "../../PvzpLib/PvzpDebug.h"
 #include "../../PvzpLib/PvzpFoley.h"
 #include "../../PvzpLib/PvzpCommon.h"
@@ -579,6 +581,38 @@ void ChallengeScreen::Draw(Graphics* g)
 	}
 	PvzpDrawImageScaledF(g, Sexy::IMAGE_TROPHY, 718, 26, 0.5f, 0.5f);
 
+	// External One-Click Mode Clear button for non-endless modes (Mini-Games / Puzzle / Survival).
+	if (mApp->mPlayerInfo && aTrophiesTotal > 0 && Sexy::FONT_PICO129 != nullptr)
+	{
+		const bool aZh = LevelingSystem::IsChineseLocaleActive();
+		const bool aAllCleared = (aTrophiesGot >= aTrophiesTotal);
+		const Rect aBtnRect(540, 28, 164, 28);
+		const int aMx = mApp->mWidgetManager ? mApp->mWidgetManager->mLastMouseX : -1;
+		const int aMy = mApp->mWidgetManager ? mApp->mWidgetManager->mLastMouseY : -1;
+		const bool aHover = aBtnRect.Contains(aMx, aMy);
+		const char* aLabel = aZh
+			? (aAllCleared ? "本模式已全通" : "一键通关本模式")
+			: (aAllCleared ? "Mode Cleared" : "Clear All Non-Endless");
+
+		LevelingVfx::DrawSoftShadow(g, aBtnRect.mX, aBtnRect.mY + 1, aBtnRect.mWidth, aBtnRect.mHeight, 6, 120);
+		LevelingVfx::DrawRoundedPanel(
+			g, aBtnRect.mX, aBtnRect.mY, aBtnRect.mWidth, aBtnRect.mHeight, 6,
+			aAllCleared
+				? (aHover ? Color(36, 68, 46, 238) : Color(24, 48, 34, 224))
+				: (aHover ? Color(94, 66, 20, 246) : Color(66, 44, 16, 236)),
+			aAllCleared ? Color(14, 28, 20, 242) : Color(36, 22, 10, 246),
+			aHover
+				? Color(255, 238, 148, 255)
+				: (aAllCleared ? Color(128, 226, 168, 226) : Color(242, 198, 86, 236)),
+			Color(255, 255, 255, aHover ? 58 : 34));
+		PvzpDrawString(
+			g, aLabel,
+			aBtnRect.mX + aBtnRect.mWidth / 2, aBtnRect.mY + 19,
+			Sexy::FONT_PICO129,
+			aHover ? Color(255, 252, 212) : Color(244, 246, 234),
+			DS_ALIGN_CENTER);
+	}
+
 	for (int aChallengeMode = 0; aChallengeMode < NUM_CHALLENGE_MODES; aChallengeMode++)
 		DrawButton(g, aChallengeMode);
 
@@ -746,6 +780,41 @@ void ChallengeScreen::UpdateToolTip()
 void ChallengeScreen::MouseDown(int x, int y, int theClickCount)
 {
 	Widget::MouseDown(x, y, theClickCount);
+
+	const bool aHasClearablePage =
+		mPageIndex == CHALLENGE_PAGE_SURVIVAL ||
+		mPageIndex == CHALLENGE_PAGE_CHALLENGE ||
+		mPageIndex == CHALLENGE_PAGE_PUZZLE;
+	if (mApp->mPlayerInfo && aHasClearablePage && Rect(540, 28, 164, 28).Contains(x, y))
+	{
+		for (int i = 0; i < NUM_CHALLENGE_MODES; i++)
+		{
+			const ChallengeDefinition& aDef = gChallengeDefs[i];
+			if (aDef.mPage != mPageIndex)
+				continue;
+			const GameMode aMode = aDef.mChallengeMode;
+			// Endless modes have no completion state; never modify endless records.
+			if (mApp->IsSurvivalEndless(aMode) ||
+				mApp->IsEndlessScaryPotter(aMode) ||
+				mApp->IsEndlessIZombie(aMode) ||
+				aMode == GameMode::GAMEMODE_TREE_OF_WISDOM)
+			{
+				continue;
+			}
+			const uint32_t aTargetRecord = mApp->IsSurvivalNormal(aMode)
+				? static_cast<uint32_t>(SURVIVAL_NORMAL_FLAGS)
+				: (mApp->IsSurvivalHard(aMode) ? static_cast<uint32_t>(SURVIVAL_HARD_FLAGS) : 1U);
+			if (mApp->mPlayerInfo->mChallengeRecords[i] < aTargetRecord)
+			{
+				mApp->mPlayerInfo->mChallengeRecords[i] = aTargetRecord;
+			}
+		}
+		mApp->mPlayerInfo->SaveDetails();
+		mApp->PlaySample(Sexy::SOUND_PRIZE);
+		UpdateButtons();
+		MarkDirty();
+		return;
+	}
 
 	if (mLimboPageUnlocked)
 		return;

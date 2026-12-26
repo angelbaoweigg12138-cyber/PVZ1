@@ -34,6 +34,11 @@
 #include "../GameConstants.h"
 #include "System/PlayerInfo.h"
 #include "System/ReanimationLawn.h"
+#include "System/LevelingSystem.h"
+#include "System/LevelingVfx.h"
+#include "System/FusionRig.h"
+#include "graphics/Font.h"
+#include "graphics/Graphics.h"
 #include "../PvzpLib/PvzpFoley.h"
 #include "../PvzpLib/PvzpDebug.h"
 #include "../PvzpLib/PvzpLog.h"
@@ -44,7 +49,52 @@
 #include "../PvzpLib/PvzpStringFile.h"
 #include "Widget/AchievementsScreen.h"
 #include <algorithm>
+#include <cmath>
 #include <format>
+#include <utility>
+#include <vector>
+
+namespace
+{
+int GetTotalZombieHp(const Zombie* theZombie)
+{
+	if (!theZombie)
+		return 0;
+
+	return std::max(0, static_cast<int>(theZombie->mBodyHealth)) +
+		std::max(0, static_cast<int>(theZombie->mHelmHealth)) +
+		std::max(0, static_cast<int>(theZombie->mShieldHealth)) +
+		std::max(0, static_cast<int>(theZombie->mFlyingHealth));
+}
+
+bool IsHeavyButterTarget(const Zombie* theZombie)
+{
+	if (!theZombie)
+		return false;
+	return theZombie->mZombieType == ZombieType::ZOMBIE_GARGANTUAR ||
+		theZombie->mZombieType == ZombieType::ZOMBIE_REDEYE_GARGANTUAR ||
+		theZombie->mZombieType == ZombieType::ZOMBIE_ZAMBONI;
+}
+
+SeedType ResolveEffectiveSeed(const Plant* thePlant)
+{
+	if (!thePlant)
+		return SeedType::SEED_NONE;
+	if (thePlant->mSeedType == SeedType::SEED_IMITATER && thePlant->mImitaterType != SeedType::SEED_NONE)
+		return thePlant->mImitaterType;
+	return thePlant->mSeedType;
+}
+
+void StampProjectileSource(Projectile* theProj, Plant* thePlant)
+{
+	if (!theProj || !thePlant || !thePlant->mBoard)
+		return;
+	theProj->mSourcePlantID = static_cast<PlantID>(thePlant->mBoard->mPlants.DataArrayGetID(thePlant));
+	theProj->mSourcePlantLevel = thePlant->mPlantLevel;
+	theProj->mSourceSeedType = ResolveEffectiveSeed(thePlant);
+	theProj->mSourceFusionType = static_cast<uint8_t>(thePlant->mFusionType);
+}
+} // namespace
 
 constinit const PlantDefinition gPlantDefs[SeedType::NUM_SEED_TYPES] = {
 	{ .mSeedType = SeedType::SEED_PEASHOOTER,        .mPlantImage = nullptr, .mReanimationType = ReanimationType::REANIM_PEASHOOTER,    .mPacketIndex = 0,  .mSeedCost = 100, .mRefreshTime = 750,    .mSubClass = PlantSubClass::SUBCLASS_SHOOTER, .mLaunchRate = 150,  .mPlantName = "PEASHOOTER" },
@@ -491,6 +541,33 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 		mPlantHealth *= 2;
 	}
 	mPlantMaxHealth = mPlantHealth;
+	mBaseMaxHealth = mPlantMaxHealth;
+	mPlantLevel = 1;
+	mPlantXp = 0;
+	mXpDamageAccum = 0;
+	mXpBarTimer = 0;
+	mLastDamagedTime = 0;
+	mTankXpSecondStart = 0;
+	mTankXpThisSecond = 0;
+	mLevelUpFlashCounter = 0;
+	mFusionType = LevelingSystem::FUSION_NONE;
+	mPlantAge = 0;
+	mVolleyCounter = 0;
+	mShotCounter = 0;
+	mCycleCounter = (mBoard && theSeedType == SeedType::SEED_UMBRELLA) ? (mBoard->mCurrentWave / 10) : 0;
+	mLastTargetZombieID = 0;
+	mConsecutiveTargetHits = 0;
+	mLastBittenAge = 0;
+	mThornsTickTimer = 0;
+	mRegenTickTimer = 0;
+	mLastCrushAge = 0;
+	mPassiveXpTimer = 0;
+	mDmgXpSecondStart = 0;
+	mDmgXpThisSecond = 0;
+	if (mBoard && mBoard->IsPlantLevelingActive())
+	{
+		RefreshStatsForLevelingState();
+	}
 
 	if (mSeedType != SeedType::SEED_FLOWERPOT && IsOnBoard())
 	{
@@ -604,6 +681,23 @@ void Plant::SetSleeping(bool theIsAsleep)
 
 int Plant::GetDamageRangeFlags(PlantWeapon thePlantWeapon)
 {
+	if (IsV2Fused())
+	{
+		switch (mFusionType)
+		{
+		case LevelingSystem::PlantFusionType::FUSION_V2_ICE_FUME:
+		case LevelingSystem::PlantFusionType::FUSION_V2_ICE_GLOOM:
+		case LevelingSystem::PlantFusionType::FUSION_V2_BUTTER_GLOOM:
+			return 9;
+		case LevelingSystem::PlantFusionType::FUSION_V2_CAB_KERNEL:
+		case LevelingSystem::PlantFusionType::FUSION_V2_TRIFROST_PULT:
+		case LevelingSystem::PlantFusionType::FUSION_V2_SUPER_PULT:
+			return 13;
+		default:
+			break;
+		}
+	}
+
 	switch (mSeedType)
 	{
 	case SeedType::SEED_CACTUS:
@@ -651,6 +745,7 @@ void Plant::SpikeRockTakeDamage()
 	SpikeweedAttack();
 
 	mPlantHealth -= 50;
+	mLastCrushAge = mPlantAge;
 	if (mPlantHealth <= 300)
 	{
 		aBodyReanim->AssignRenderGroupToTrack("bigspike3", RENDER_GROUP_HIDDEN);
@@ -673,15 +768,30 @@ bool Plant::IsSpiky()
 
 void Plant::DoRowAreaDamage(int theDamage, unsigned int theDamageFlags)
 {
-	int aDamageRangeFlags = GetDamageRangeFlags(PlantWeapon::WEAPON_PRIMARY);
-	Rect aAttackRect = GetPlantAttackRect(PlantWeapon::WEAPON_PRIMARY);
+	const LevelingSystem::V2FusionMeta* aFusionMeta = LevelingSystem::GetV2FusionMeta(mFusionType);
+	const bool aIsGloomArea =
+		mSeedType == SeedType::SEED_GLOOMSHROOM ||
+		mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_ICE_GLOOM ||
+		mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_BUTTER_GLOOM;
+	const bool aIsIceSpray =
+		mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_ICE_FUME ||
+		mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_ICE_GLOOM;
+	const bool aLevelingActive = (mBoard && mBoard->IsPlantLevelingActive());
+	const SeedType aEffSeed = ResolveEffectiveSeed(this);
 
+	int aDamageRangeFlags = GetDamageRangeFlags(PlantWeapon::WEAPON_PRIMARY);
+	// Butter Gloom detects in 5x5 for its 8-way kernel ring, but its piercing fume burst stays strictly 3x3.
+	Rect aAttackRect = (mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_BUTTER_GLOOM)
+		? Rect(mX - 80, mY - 80, 240, 240)
+		: GetPlantAttackRect(PlantWeapon::WEAPON_PRIMARY);
+
+	int aHitIndex = 0;
 	for (Zombie* aZombie : mBoard->mZombies)
 	{
 		if (aZombie->mDead)
 			continue;
 		int aDiffY = (aZombie->mZombieType == ZombieType::ZOMBIE_BOSS) ? 0 : (aZombie->mRow - mRow);
-		if (mSeedType == SeedType::SEED_GLOOMSHROOM)
+		if (aIsGloomArea)
 		{
 			if (aDiffY < -1 || aDiffY > 1)
 				continue;
@@ -695,10 +805,12 @@ void Plant::DoRowAreaDamage(int theDamage, unsigned int theDamageFlags)
 			if (GetRectOverlap(aAttackRect, aZombieRect) > 0)
 			{
 				int aDamage = theDamage;
+				bool aVehicleKill = false;
 				if ((aZombie->mZombieType == ZombieType::ZOMBIE_ZAMBONI || aZombie->mZombieType == ZombieType::ZOMBIE_CATAPULT) &&
 					(TestBit(theDamageFlags, DamageFlags::DAMAGE_SPIKE)))
 				{
 					aDamage = 1800;
+					aVehicleKill = true;
 
 					if (mSeedType == SeedType::SEED_SPIKEROCK)
 					{
@@ -709,8 +821,82 @@ void Plant::DoRowAreaDamage(int theDamage, unsigned int theDamageFlags)
 						Die();
 					}
 				}
+				else if (aLevelingActive)
+				{
+					const float aLvMult = (mPlantLevel > 1)
+						? LevelingSystem::GetPlantDamageMultForSeed(aEffSeed, mPlantLevel, mFusionType)
+						: 1.0f;
+					float aCondMult = 1.0f;
+					if (mPlantLevel >= 5)
+					{
+						if (mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_ICE_GLOOM && aFusionMeta && aZombie->mIceTrapCounter > 0)
+						{
+							aCondMult *= aFusionMeta->mFrozenBonusDmgMult;
+						}
+						else if (mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_BUTTER_GLOOM && aFusionMeta && aZombie->mButteredCounter > 0)
+						{
+							aCondMult *= aFusionMeta->mButteredBonusDmgMult;
+						}
+						else if (!IsV2Fused() && mSeedType == SeedType::SEED_GLOOMSHROOM &&
+							mVolleyCounter > 0 && (mVolleyCounter % 4 == 0) && mShootingCounter == 42)
+						{
+							aCondMult *= LevelingSystem::GetGloomFinaleBonusMult(mPlantLevel);
+						}
+					}
+					aDamage = std::max(1, static_cast<int>(std::lround(static_cast<float>(theDamage) * aLvMult * aCondMult)));
 
+					if (mPlantLevel >= 3)
+					{
+						if (!IsV2Fused() && (mSeedType == SeedType::SEED_FUMESHROOM || mSeedType == SeedType::SEED_GLOOMSHROOM) &&
+							aZombie->mShieldHealth > 0)
+						{
+							aDamage += LevelingSystem::GetFumeShieldBonusDmg(mPlantLevel);
+						}
+						else if (IsSpiky() && (aZombie->mHelmHealth > 0 || aZombie->mShieldHealth > 0 || aZombie->mBodyMaxHealth >= 1000))
+						{
+							aDamage += LevelingSystem::GetSpikeArmorBarbBonus(mPlantLevel);
+						}
+					}
+				}
+
+				const int aHpBefore = GetTotalZombieHp(aZombie);
+				const bool aWasAlive = !aZombie->IsDeadOrDying();
 				aZombie->TakeDamage(aDamage, theDamageFlags);
+
+				if (aIsIceSpray && aFusionMeta && !aZombie->IsDeadOrDying())
+				{
+					if (aZombie->CanBeChilled())
+					{
+						aZombie->ApplyChill(false);
+						const int aChillCs = aLevelingActive
+							? LevelingSystem::GetChillDurationCsForPlant(mSeedType, mFusionType, mPlantLevel)
+							: LevelingSystem::ZOMBIE_CHILL_BASE_DURATION_CS;
+						if (aZombie->mChilledCounter < aChillCs)
+						{
+							aZombie->mChilledCounter = aChillCs;
+							aZombie->UpdateAnimSpeed();
+						}
+					}
+					const int aFrost = aFusionMeta->mFrostPerHit + ((aLevelingActive && mPlantLevel >= 3) ? aFusionMeta->mFrostPerHitLv3Bonus : 0);
+					aZombie->AddFrostBuildup(aFrost, aFusionMeta->mFreezeDurationCs, aFusionMeta->mFreezeImmuneCs);
+				}
+
+				const int aActualDmg = std::max(0, aHpBefore - GetTotalZombieHp(aZombie));
+				if (aActualDmg > 0)
+				{
+					GrantCappedDamageXp(aActualDmg, aHitIndex > 0);
+				}
+				if (aWasAlive && aZombie->IsDeadOrDying())
+				{
+					if (aVehicleKill)
+					{
+						GrantLevelXp(LevelingSystem::SPIKE_VEHICLE_XP);
+					}
+					GrantLevelXp(LevelingSystem::GetZombieKillBonusXp(
+						aZombie->mZombieType,
+						GetZombieDefinition(aZombie->mZombieType).mZombieValue));
+				}
+				aHitIndex++;
 				mApp->PlayFoley(FoleyType::FOLEY_SPLAT);
 			}
 		}
@@ -773,8 +959,32 @@ bool Plant::FindTargetAndFire(int theRow, PlantWeapon thePlantWeapon)
 		PlayBodyReanim("anim_shootinghigh", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 35.0f);
 		mShootingCounter = 23;
 	}
+	else if (mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_ICE_GLOOM ||
+		mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_BUTTER_GLOOM)
+	{
+		mVolleyCounter++;
+		if (aBodyReanim && aBodyReanim->TrackExists("anim_shooting"))
+			PlayBodyReanim("anim_shooting", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 14.0f);
+		mShootingCounter = 200;
+	}
+	else if (mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_ICE_FUME)
+	{
+		if (aBodyReanim && aBodyReanim->TrackExists("anim_shooting"))
+			PlayBodyReanim("anim_shooting", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 35.0f);
+		mShootingCounter = 50;
+	}
+	else if (mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_CAB_KERNEL ||
+		mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_TRIFROST_PULT ||
+		mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_SUPER_PULT)
+	{
+		mVolleyCounter++;
+		if (aBodyReanim && aBodyReanim->TrackExists("anim_shooting"))
+			PlayBodyReanim("anim_shooting", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 35.0f);
+		mShootingCounter = 32;
+	}
 	else if (mSeedType == SeedType::SEED_GLOOMSHROOM)
 	{
+		mVolleyCounter++;
 		PlayBodyReanim("anim_shooting", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 14.0f);
 		mShootingCounter = 200;
 	}
@@ -797,7 +1007,10 @@ bool Plant::FindTargetAndFire(int theRow, PlantWeapon thePlantWeapon)
 		case SeedType::SEED_WINTERMELON:    mShootingCounter = 36;  break;
 		case SeedType::SEED_KERNELPULT:
 		{
-			if (Sexy::Rand(4) == 0)
+			const int aButterChance = (mBoard && mBoard->IsPlantLevelingActive())
+				? LevelingSystem::GetKernelButterChancePct(mPlantLevel, mFusionType)
+				: 25;
+			if (Sexy::Rand(100) < aButterChance)
 			{
 				aBodyReanim = mApp->ReanimationGet(mBodyReanimID);
 				aBodyReanim->AssignRenderGroupToPrefix("Cornpult_butter", RENDER_GROUP_NORMAL);
@@ -928,6 +1141,12 @@ void Plant::StarFruitFire()
 	for (int i = 0; i < 5; i++)
 	{
 		Projectile* aProjectile = mBoard->AddProjectile(mX + 25, mY + 25, mRenderOrder - 1, mRow, ProjectileType::PROJECTILE_STAR);
+		StampProjectileSource(aProjectile, this);
+		mShotCounter++;
+		if (mBoard && mBoard->IsPlantLevelingActive() && mPlantLevel >= 3 && (mShotCounter % 6 == 0))
+		{
+			aProjectile->mDamageTraitMult = LevelingSystem::GetPrecisionEveryNthShotDmgMult(mPlantLevel);
+		}
 		aProjectile->mDamageRangeFlags = GetDamageRangeFlags(PlantWeapon::WEAPON_PRIMARY);
 		aProjectile->mMotionType = ProjectileMotion::MOTION_STAR;
 
@@ -948,7 +1167,20 @@ void Plant::UpdateShooter()
 	mLaunchCounter--;
 	if (mLaunchCounter <= 0)
 	{
-		mLaunchCounter = mLaunchRate - Sexy::Rand(15);
+		int aNextLaunch = mLaunchRate - Sexy::Rand(15);
+		if (mBoard && mBoard->IsPlantLevelingActive() && mPlantLevel > 1)
+		{
+			aNextLaunch = std::max(10, static_cast<int>(std::lround(
+				static_cast<float>(aNextLaunch) * LevelingSystem::GetPlantIntervalMultForSeed(ResolveEffectiveSeed(this), mPlantLevel, mFusionType))));
+		}
+		if (mSeedType == SeedType::SEED_GLOOMSHROOM ||
+			mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_ICE_GLOOM ||
+			mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_BUTTER_GLOOM)
+		{
+			// Keep floor at 160cs so all 4 mist hits (latest at 158cs) finish cleanly while Ice Gloom (210->179) & Butter Gloom (200->170) scale fully.
+			aNextLaunch = std::max(160, aNextLaunch);
+		}
+		mLaunchCounter = aNextLaunch;
 
 		if (mSeedType == SeedType::SEED_THREEPEATER)
 		{
@@ -1032,7 +1264,14 @@ void Plant::UpdateProductionPlant()
 	}
 	if (mLaunchCounter <= 0)
 	{
-		mLaunchCounter = RandRangeInt(mLaunchRate - 150, mLaunchRate);
+		int aNextInterval = RandRangeInt(mLaunchRate - 150, mLaunchRate);
+		if (mBoard && mBoard->IsPlantLevelingActive() && mPlantLevel > 1)
+		{
+			aNextInterval = std::max(100, static_cast<int>(std::lround(
+				static_cast<float>(aNextInterval) * LevelingSystem::GetPlantIntervalMultForSeed(mSeedType, mPlantLevel, mFusionType))));
+		}
+		mLaunchCounter = aNextInterval;
+		mCycleCounter++;
 		mApp->PlayFoley(FoleyType::FOLEY_SPAWN_SUN);
 
 		if (mSeedType == SeedType::SEED_SUNSHROOM)
@@ -1045,19 +1284,49 @@ void Plant::UpdateProductionPlant()
 			{
 				mBoard->AddCoin(mX, mY, CoinType::COIN_SUN, CoinMotion::COIN_MOTION_FROM_PLANT);
 			}
+			GrantLevelXp(LevelingSystem::SUN_PRODUCER_DROP_XP);
 		}
 		else if (mSeedType == SeedType::SEED_SUNFLOWER)
 		{
 			mBoard->AddCoin(mX, mY, CoinType::COIN_SUN, CoinMotion::COIN_MOTION_FROM_PLANT);
+			GrantLevelXp(LevelingSystem::SUN_PRODUCER_DROP_XP);
 		}
 		else if (mSeedType == SeedType::SEED_TWINSUNFLOWER)
 		{
 			mBoard->AddCoin(mX, mY, CoinType::COIN_SUN, CoinMotion::COIN_MOTION_FROM_PLANT);
 			mBoard->AddCoin(mX, mY, CoinType::COIN_SUN, CoinMotion::COIN_MOTION_FROM_PLANT);
+			GrantLevelXp(LevelingSystem::TWIN_SUNFLOWER_DROP_XP * 2);
 		}
 		else if (mSeedType == SeedType::SEED_MARIGOLD)
 		{
-			mBoard->AddCoin(mX, mY, (Sexy::Rand(100) < 10) ? CoinType::COIN_GOLD : CoinType::COIN_SILVER, CoinMotion::COIN_MOTION_COIN);
+			const int aGoldPct = (mBoard && mBoard->IsPlantLevelingActive())
+				? LevelingSystem::GetMarigoldGoldChancePct(mPlantLevel)
+				: 10;
+			mBoard->AddCoin(mX, mY, (Sexy::Rand(100) < aGoldPct) ? CoinType::COIN_GOLD : CoinType::COIN_SILVER, CoinMotion::COIN_MOTION_COIN);
+			GrantLevelXp(LevelingSystem::MARIGOLD_COIN_XP);
+		}
+
+		if (mBoard && mBoard->IsPlantLevelingActive())
+		{
+			if (mSeedType == SeedType::SEED_MARIGOLD)
+			{
+				const int aSilverCycle = LevelingSystem::GetMarigoldBonusSilverCycle(mPlantLevel);
+				if (aSilverCycle > 0 && (mCycleCounter % aSilverCycle == 0))
+				{
+					mBoard->AddCoin(mX, mY, CoinType::COIN_SILVER, CoinMotion::COIN_MOTION_COIN);
+				}
+			}
+			else
+			{
+				const int aBonusCycle = LevelingSystem::GetSunProducerBonusCycle(mPlantLevel);
+				if (aBonusCycle > 0 && (mCycleCounter % aBonusCycle == 0))
+				{
+					const CoinType aBonusCoin = (mSeedType == SeedType::SEED_TWINSUNFLOWER)
+						? CoinType::COIN_SUN
+						: CoinType::COIN_SMALLSUN;
+					mBoard->AddCoin(mX, mY, aBonusCoin, CoinMotion::COIN_MOTION_FROM_PLANT);
+				}
+			}
 		}
 
 		if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_BIG_TIME)
@@ -1271,17 +1540,29 @@ void Plant::SpikeweedAttack()
 
 	if (mState != PlantState::STATE_SPIKEWEED_ATTACKING)
 	{
-		PlayBodyReanim("anim_attack", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 18.0f);
+		float aIntMult = 1.0f;
+		if (mBoard && mBoard->IsPlantLevelingActive() && mPlantLevel > 1)
+		{
+			aIntMult = LevelingSystem::GetPlantIntervalMultForSeed(mSeedType, mPlantLevel, mFusionType);
+		}
+		PlayBodyReanim("anim_attack", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 18.0f / aIntMult);
 		mApp->PlaySample(SOUND_THROW);
 
 		mState = PlantState::STATE_SPIKEWEED_ATTACKING;
-		mStateCountdown = 100;
+		mStateCountdown = std::max(50, static_cast<int>(std::lround(100.0f * aIntMult)));
 	}
 }
 
 void Plant::UpdateSpikeweed()
 {
 	Reanimation* aBodyReanim = mApp->ReanimationGet(mBodyReanimID);
+	float aIntMult = 1.0f;
+	const bool aLevelingActive = (mBoard && mBoard->IsPlantLevelingActive());
+	if (aLevelingActive && mPlantLevel > 1)
+	{
+		aIntMult = LevelingSystem::GetPlantIntervalMultForSeed(mSeedType, mPlantLevel, mFusionType);
+	}
+
 	if (mState == PlantState::STATE_SPIKEWEED_ATTACKING)
 	{
 		if (mStateCountdown == 0)
@@ -1290,14 +1571,20 @@ void Plant::UpdateSpikeweed()
 		}
 		else if (mSeedType == SeedType::SEED_SPIKEROCK)
 		{
-			if (mStateCountdown == 70 || mStateCountdown == 32)
+			const int aTick1 = std::max(1, static_cast<int>(std::lround(70.0f * aIntMult)));
+			const int aTick2 = std::max(1, static_cast<int>(std::lround(32.0f * aIntMult)));
+			if (mStateCountdown == aTick1 || mStateCountdown == aTick2)
 			{
 				DoRowAreaDamage(20, 33U);
 			}
 		}
-		else if (mStateCountdown == 75)
+		else
 		{
-			DoRowAreaDamage(20, 33U);
+			const int aTick = std::max(1, static_cast<int>(std::lround(75.0f * aIntMult)));
+			if (mStateCountdown == aTick)
+			{
+				DoRowAreaDamage(20, 33U);
+			}
 		}
 
 		if (aBodyReanim->mLoopCount > 0)
@@ -1308,6 +1595,27 @@ void Plant::UpdateSpikeweed()
 	else if (FindTargetZombie(mRow, PlantWeapon::WEAPON_PRIMARY))
 	{
 		SpikeweedAttack();
+	}
+
+	// Spikeweed Lv.5 Snag Thorn: minor 0.80x walk slow on unchilled zombies traversing this tile.
+	if (aLevelingActive && mSeedType == SeedType::SEED_SPIKEWEED && mPlantLevel >= 5)
+	{
+		const int aSlowCs = LevelingSystem::GetSpikeSnagSlowDurationCs(mPlantLevel);
+		if (aSlowCs > 0)
+		{
+			const float aSlowDrag = 1.0f - LevelingSystem::GetSpikeSnagSlowFactor();
+			for (Zombie* aZombie : mBoard->mZombies)
+			{
+				if (!aZombie || aZombie->mDead || aZombie->IsDeadOrDying() || aZombie->mMindControlled)
+					continue;
+				if (aZombie->mRow != mRow || aZombie->mChilledCounter > 0 || aZombie->IsImmobilizied() || aZombie->ZombieNotWalking())
+					continue;
+				if (aZombie->mPosX >= static_cast<float>(mX - 40) && aZombie->mPosX <= static_cast<float>(mX + mWidth + 20))
+				{
+					aZombie->mPosX += aZombie->mVelX * aSlowDrag;
+				}
+			}
+		}
 	}
 }
 
@@ -1392,6 +1700,8 @@ void Plant::UpdateTorchwood()
 				if (aProjectile->mProjectileType == ProjectileType::PROJECTILE_PEA)
 				{
 					aProjectile->ConvertToFireball(mPlantCol);
+					aProjectile->mTorchwoodLevel = std::max(aProjectile->mTorchwoodLevel, mPlantLevel);
+					GrantSupportXp(LevelingSystem::TORCHWOOD_IGNITE_XP, true);
 				}
 				else if (aProjectile->mProjectileType == ProjectileType::PROJECTILE_SNOWPEA)
 				{
@@ -1794,7 +2104,21 @@ void Plant::UpdateChomper()
 			if (doBite)
 			{
 				mApp->PlayFoley(FoleyType::FOLEY_SPLAT);
-				aZombie->TakeDamage(40, 0U);
+				int aBiteDmg = 40;
+				if (mBoard && mBoard->IsPlantLevelingActive())
+				{
+					aBiteDmg = LevelingSystem::GetChomperGargBiteDamage(mPlantLevel) +
+						LevelingSystem::GetChomperHeavyBiteBonus(mPlantLevel);
+				}
+				const bool aWasAlive = !aZombie->IsDeadOrDying();
+				aZombie->TakeDamage(aBiteDmg, 0U);
+				GrantLevelXp(LevelingSystem::CHOMPER_GARG_BITE_XP);
+				if (aWasAlive && aZombie->IsDeadOrDying())
+				{
+					GrantLevelXp(LevelingSystem::GetZombieKillBonusXp(
+						aZombie->mZombieType,
+						GetZombieDefinition(aZombie->mZombieType).mZombieValue));
+				}
 				mState = PlantState::STATE_CHOMPER_BITING_MISSED;
 			}
 			else if (doMiss)
@@ -1803,7 +2127,17 @@ void Plant::UpdateChomper()
 			}
 			else
 			{
+				const bool aWasAlive = !aZombie->IsDeadOrDying();
+				mCycleCounter = (mBoard && mBoard->IsPlantLevelingActive() && mPlantLevel >= 5 &&
+					LevelingSystem::GetZombieBaseBodyHealth(aZombie->mZombieType) <= 300) ? 1 : 0;
 				aZombie->DieWithLoot();
+				GrantLevelXp(LevelingSystem::CHOMPER_SWALLOW_XP);
+				if (aWasAlive && aZombie->IsDeadOrDying())
+				{
+					GrantLevelXp(LevelingSystem::GetZombieKillBonusXp(
+						aZombie->mZombieType,
+						GetZombieDefinition(aZombie->mZombieType).mZombieValue));
+				}
 				mState = PlantState::STATE_CHOMPER_BITING_GOT_ONE;
 			}
 		}
@@ -1819,7 +2153,18 @@ void Plant::UpdateChomper()
 			}
 
 			mState = PlantState::STATE_CHOMPER_DIGESTING;
-			mStateCountdown = 4000;
+			int aChewTime = 4000;
+			if (mBoard && mBoard->IsPlantLevelingActive())
+			{
+				float aMult = LevelingSystem::GetChomperChewTimeMult(mPlantLevel);
+				if (mCycleCounter == 1)
+				{
+					aMult *= LevelingSystem::GetChomperQuickGulpMult(mPlantLevel);
+				}
+				aChewTime = std::max(1000, static_cast<int>(std::lround(static_cast<float>(aChewTime) * aMult)));
+			}
+			mCycleCounter = 0;
+			mStateCountdown = aChewTime;
 		}
 	}
 	else if (mState == PlantState::STATE_CHOMPER_DIGESTING)
@@ -1858,9 +2203,24 @@ MagnetItem* Plant::GetFreeMagnetItem()
 void Plant::MagnetShroomAttactItem(Zombie* theZombie)
 {
 	mState = PlantState::STATE_MAGNETSHROOM_SUCKING;
-	mStateCountdown = 1500;
+	int aRecharge = 1500;
+	if (mBoard && mBoard->IsPlantLevelingActive() && mPlantLevel > 1)
+	{
+		aRecharge = std::max(500, static_cast<int>(std::lround(
+			static_cast<float>(aRecharge) * LevelingSystem::GetMagnetRechargeMult(mPlantLevel))));
+	}
+	mStateCountdown = aRecharge;
 	PlayBodyReanim("anim_shooting", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 12.0f);
 	mApp->PlayFoley(FoleyType::FOLEY_MAGNETSHROOM);
+	GrantLevelXp(LevelingSystem::MAGNET_STEAL_XP);
+	if (mBoard && mBoard->IsPlantLevelingActive())
+	{
+		const int aShockDmg = LevelingSystem::GetMagnetPullShockDamage(mPlantLevel);
+		if (aShockDmg > 0 && theZombie && !theZombie->IsDeadOrDying())
+		{
+			theZombie->TakeDamage(aShockDmg, static_cast<unsigned int>(1U << DamageFlags::DAMAGE_BYPASSES_SHIELD));
+		}
+	}
 
 	MagnetItem* aMagnetItem = GetFreeMagnetItem();
 	if (theZombie->mHelmType == HelmType::HELMTYPE_PAIL)
@@ -2096,6 +2456,10 @@ void Plant::UpdateMagnetShroom()
 				continue;
 
 			int aRadius = aZombie->mIsEating ? 320 : 270;
+			if (mBoard && mBoard->IsPlantLevelingActive())
+			{
+				aRadius += LevelingSystem::GetMagnetExtraRadiusPx(mPlantLevel);
+			}
 			if (GetCircleRectOverlap(mX, mY + 20, aRadius, aZombieRect))
 			{
 				float aDistance = Distance2D(mX, mY, aZombieRect.mX, aZombieRect.mY);
@@ -2142,9 +2506,16 @@ void Plant::UpdateMagnetShroom()
 		if (aClosestLadder)
 		{
 			mState = PlantState::STATE_MAGNETSHROOM_SUCKING;
-			mStateCountdown = 1500;
+			int aRecharge = 1500;
+			if (mBoard && mBoard->IsPlantLevelingActive() && mPlantLevel > 1)
+			{
+				aRecharge = std::max(500, static_cast<int>(std::lround(
+					static_cast<float>(aRecharge) * LevelingSystem::GetMagnetRechargeMult(mPlantLevel))));
+			}
+			mStateCountdown = aRecharge;
 			PlayBodyReanim("anim_shooting", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 12.0f);
 			mApp->PlayFoley(FoleyType::FOLEY_MAGNETSHROOM);
+			GrantLevelXp(LevelingSystem::MAGNET_STEAL_XP);
 
 			aClosestLadder->GridItemDie();
 
@@ -2193,7 +2564,26 @@ void Plant::GoldMagnetFindTargets()
 	{
 		MagnetItem* aMagnetItem = GetFreeMagnetItem();
 		if (aMagnetItem == nullptr)
+		{
+			// Gold Magnet Lv.5 Extra Slot: sweep 1 bonus 6th coin immediately without altering MAX_MAGNET_ITEMS layout.
+			if (mBoard && mBoard->IsPlantLevelingActive() &&
+				LevelingSystem::GetGoldMagnetMaxCoins(mPlantLevel) > MAX_MAGNET_ITEMS &&
+				mCycleCounter == 0)
+			{
+				Coin* aBonusCoin = FindGoldMagnetTarget();
+				if (aBonusCoin)
+				{
+					mCycleCounter = 1;
+					const int aValue = Coin::GetCoinValue(aBonusCoin->mType);
+					mApp->mPlayerInfo->AddCoins(aValue);
+					mBoard->mCoinsCollected += aValue;
+					mApp->PlayFoley(FoleyType::FOLEY_COIN);
+					GrantLevelXp(LevelingSystem::GOLD_MAGNET_COIN_XP);
+					aBonusCoin->Die();
+				}
+			}
 			break;
+		}
 
 		Coin* aCoin = FindGoldMagnetTarget();
 		if (aCoin == nullptr)
@@ -2212,6 +2602,7 @@ void Plant::GoldMagnetFindTargets()
 		default:                        PVZP_ASSERT(false);                                                       return;
 		}
 
+		GrantLevelXp(LevelingSystem::GOLD_MAGNET_COIN_XP);
 		aCoin->Die();
 	}
 }
@@ -2268,6 +2659,10 @@ void Plant::UpdateGoldMagnetShroom()
 			else
 			{
 				float aSpeed = PvzpAnimateCurveFloatTime(30.0f, 0.0f, aDistance, 0.02f, 0.05f, PvzpCurves::CURVE_LINEAR);
+				if (mBoard && mBoard->IsPlantLevelingActive())
+				{
+					aSpeed *= LevelingSystem::GetGoldMagnetCoinSpeedMult(mPlantLevel);
+				}
 				aMagnetItem->mPosX += aVectorToPlant.x * aSpeed;
 				aMagnetItem->mPosY += aVectorToPlant.y * aSpeed;
 
@@ -2295,13 +2690,20 @@ void Plant::UpdateGoldMagnetShroom()
 		{
 			PlayIdleAnim(14.0f);
 			mState = PlantState::STATE_MAGNETSHROOM_CHARGING;
-			mStateCountdown = RandRangeInt(200, 300);
+			int aCd = RandRangeInt(200, 300);
+			if (mBoard && mBoard->IsPlantLevelingActive() && mPlantLevel > 1)
+			{
+				aCd = std::max(80, static_cast<int>(std::lround(
+					static_cast<float>(aCd) * LevelingSystem::GetGoldMagnetSweepCdMult(mPlantLevel))));
+			}
+			mStateCountdown = aCd;
 		}
 	}
 	else if (!IsAGoldMagnetAboutToSuck() && Sexy::Rand(50) == 0 && FindGoldMagnetTarget())
 	{
 		mBoard->ShowCoinBank();
 		mState = PlantState::STATE_MAGNETSHROOM_SUCKING;
+		mCycleCounter = 0;
 		PlayBodyReanim("anim_attract", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 12.0f);
 	}
 }
@@ -2580,6 +2982,7 @@ void Plant::UpdateAbilities()
 	{
 		UpdateShooter();
 	}
+	UpdateV2Traits();
 	if (mDoSpecialCountdown > 0)
 	{
 		mDoSpecialCountdown--;
@@ -2606,7 +3009,8 @@ bool Plant::IsUpgradableTo(SeedType theUpgradedType)
 	{
 		return true;
 	}
-	if (theUpgradedType == SeedType::SEED_WINTERMELON && mSeedType == SeedType::SEED_MELONPULT)
+	if (theUpgradedType == SeedType::SEED_WINTERMELON &&
+		(mSeedType == SeedType::SEED_MELONPULT || mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_SUPER_PULT))
 	{
 		return true;
 	}
@@ -2660,11 +3064,17 @@ void Plant::UpdateReanimColor()
 		}
 	}
 
+	int aFuseExtraSun = 0;
 	if (isOnGlove)
 	{
 		aColorOverride = Color(128, 128, 128);
 	}
 	else if (IsPartOfUpgradableTo(aSeedType) && mBoard->CanPlantAt(mPlantCol, mRow, aSeedType) == PLANTING_OK)
+	{
+		aColorOverride = GetFlashingColor(mBoard->mMainCounter, 90);
+	}
+	else if (LevelingSystem::FindV2FusionMatch(mSeedType, mFusionType, aSeedType, aFuseExtraSun) != LevelingSystem::FUSION_NONE &&
+		mBoard->CanTakeSunMoney(Plant::GetCost(aSeedType) + aFuseExtraSun))
 	{
 		aColorOverride = GetFlashingColor(mBoard->mMainCounter, 90);
 	}
@@ -2867,6 +3277,12 @@ void Plant::Update()
 
 	if (doUpdate)
 	{
+		mPlantAge++;
+		if (mXpBarTimer > 0)
+			mXpBarTimer--;
+		if (mLevelUpFlashCounter > 0)
+			mLevelUpFlashCounter--;
+
 		UpdateAbilities();
 		Animate();
 
@@ -3209,22 +3625,71 @@ void Plant::UpdateShooting()
 
 	mShootingCounter--;
 
-	if (mSeedType == SeedType::SEED_FUMESHROOM && mShootingCounter == 15)
+	if ((mSeedType == SeedType::SEED_FUMESHROOM || mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_ICE_FUME) &&
+		mShootingCounter == 15)
 	{
 		int aRenderPosition = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, mRow, 0);
-		AddAttachedParticle(mX + 85, mY + 31, aRenderPosition, ParticleEffect::PARTICLE_FUMECLOUD);
+		if (mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_ICE_FUME)
+		{
+			// Bold 5-tile (5.5 Lv.5) PopCap icy frost bubble jet rendered in DrawAirLayer ABOVE zombies & Pumpkins.
+			const float aExtraPx = (mBoard && mBoard->IsPlantLevelingActive())
+				? static_cast<float>(LevelingSystem::GetFumeExtraRangePx(mPlantLevel, mFusionType))
+				: 0.0f;
+			if (mBoard)
+			{
+				mBoard->mLevelVfx.SpawnIceFumeSpray(
+					static_cast<float>(mX) + 76.0f,
+					static_cast<float>(mY) + 32.0f,
+					400.0f + aExtraPx);
+			}
+		}
+		else
+		{
+			AddAttachedParticle(mX + 85, mY + 31, aRenderPosition, ParticleEffect::PARTICLE_FUMECLOUD);
+		}
 	}
 
-	if (mSeedType == SeedType::SEED_GLOOMSHROOM)
+	if (mSeedType == SeedType::SEED_GLOOMSHROOM ||
+		mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_ICE_GLOOM ||
+		mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_BUTTER_GLOOM)
 	{
 		if (mShootingCounter == 136 || mShootingCounter == 108 || mShootingCounter == 80 || mShootingCounter == 52)
 		{
 			int aRenderPosition = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, mRow, 0);
-			AddAttachedParticle(mX + 40, mY + 40, aRenderPosition, ParticleEffect::PARTICLE_GLOOMCLOUD);
+			if (mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_ICE_GLOOM)
+			{
+				// Bold 8-nozzle 3x3 icy frost cloud burst rendered in DrawAirLayer ABOVE Pumpkins & zombies.
+				if (mBoard)
+				{
+					mBoard->mLevelVfx.SpawnIceGloomBurst(
+						static_cast<float>(mX) + 40.0f,
+						static_cast<float>(mY) + 38.0f);
+				}
+			}
+			else if (mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_BUTTER_GLOOM)
+			{
+				// Bold 8-nozzle 3x3 golden butter-mist burst rendered in DrawAirLayer ABOVE Pumpkins & zombies.
+				if (mBoard)
+				{
+					const bool aIsButterVolley = (mVolleyCounter > 0 && (mVolleyCounter % 3 == 0));
+					mBoard->mLevelVfx.SpawnButterGloomBurst(
+						static_cast<float>(mX) + 40.0f,
+						static_cast<float>(mY) + 38.0f,
+						aIsButterVolley);
+				}
+			}
+			else
+			{
+				AddAttachedParticle(mX + 40, mY + 40, aRenderPosition, ParticleEffect::PARTICLE_GLOOMCLOUD);
+			}
 		}
 		if (mShootingCounter == 126 || mShootingCounter == 98 || mShootingCounter == 70 || mShootingCounter == 42)
 		{
 			Fire(nullptr, mRow, PlantWeapon::WEAPON_PRIMARY);
+			if (mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_BUTTER_GLOOM && mShootingCounter == 126)
+			{
+				FireButterGloomVolley();
+			}
 		}
 	}
 	else if (mSeedType == SeedType::SEED_GATLINGPEA)
@@ -3284,6 +3749,13 @@ void Plant::UpdateShooting()
 		else if (mState == PlantState::STATE_CACTUS_LOW)
 		{
 			Fire(nullptr, mRow, PlantWeapon::WEAPON_SECONDARY);
+		}
+		else if (mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_CAB_KERNEL ||
+			mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_TRIFROST_PULT ||
+			mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_SUPER_PULT)
+		{
+			Zombie* aZombie = FindTargetZombie(mRow, PlantWeapon::WEAPON_PRIMARY);
+			FireLobCompositeVolley(aZombie, mRow);
 		}
 		else if (mSeedType == SeedType::SEED_CABBAGEPULT || mSeedType == SeedType::SEED_KERNELPULT || mSeedType == SeedType::SEED_MELONPULT || mSeedType == SeedType::SEED_WINTERMELON)
 		{
@@ -3403,7 +3875,7 @@ void Plant::UpdateShooting()
 		if (aBodyReanim->mLoopCount > 0)
 		{
 			mState = PlantState::STATE_COBCANNON_ARMING;
-			mStateCountdown = 3000;
+			mStateCountdown = 3000; // Cob Cannon is 100% vanilla locked in v2.0 (no leveling speedup).
 			PlayBodyReanim("anim_unarmed_idle", ReanimLoopType::REANIM_LOOP, 20, aBodyReanim->mDefinition->mFPS);
 			return;
 		}
@@ -4015,11 +4487,18 @@ void Plant::Draw(Graphics* g)
 
 		if (aDrawPumpkinBack)
 		{
-			Reanimation* aPumpkinReanim = mApp->ReanimationGet(aPumpkin->mBodyReanimID);
 			Graphics aPumpkinGraphics(*g);
 			aPumpkinGraphics.mTransX += aPumpkin->mX - mX;
 			aPumpkinGraphics.mTransY += aPumpkin->mY - mY;
-			aPumpkinReanim->DrawRenderGroup(&aPumpkinGraphics, 1);
+			if (aPumpkin->mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_SUN_PUMPKIN &&
+				FusionRig::DrawSunPumpkinBack(&aPumpkinGraphics, aPumpkin))
+			{
+				// Back shell drawn by FusionRig ahead of any inner plant.
+			}
+			else if (Reanimation* aPumpkinReanim = mApp->ReanimationTryToGet(aPumpkin->mBodyReanimID))
+			{
+				aPumpkinReanim->DrawRenderGroup(&aPumpkinGraphics, 1);
+			}
 		}
 
 		aOffsetX += mShakeOffsetX;
@@ -4027,6 +4506,15 @@ void Plant::Draw(Graphics* g)
 		if (IsInPlay() && mApp->IsIZombieLevel())
 		{
 			mBoard->mChallenge->IZombieDrawPlant(g, this);
+		}
+		else if (IsV2Fused())
+		{
+			if (!FusionRig::DrawLiveFusedPlant(g, this, aOffsetX, aOffsetY))
+			{
+				Reanimation* aBodyReanim = mApp->ReanimationTryToGet(mBodyReanimID);
+				if (aBodyReanim)
+					aBodyReanim->Draw(g);
+			}
 		}
 		else if (mBodyReanimID != ReanimationID::REANIMATIONID_NULL)
 		{
@@ -4094,6 +4582,27 @@ void Plant::Draw(Graphics* g)
 		{
 			DrawMagnetItems(g);
 		}
+	}
+
+	if (mSeedType == SeedType::SEED_PUMPKINSHELL)
+	{
+		DrawLevelOverlay(g);
+		if (mBoard)
+		{
+			Plant* aInner = mBoard->GetTopPlantAt(mPlantCol, mRow, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
+			if (aInner && aInner != this && !aInner->mDead && !aInner->mSquished)
+			{
+				Graphics aInnerG(*g);
+				aInnerG.mTransX += static_cast<float>(aInner->mX - mX);
+				aInnerG.mTransY += static_cast<float>(aInner->mY - mY);
+				aInner->DrawLevelOverlay(&aInnerG);
+			}
+		}
+	}
+	else if (!mBoard || mBoard->GetPumpkinAt(mPlantCol, mRow) == nullptr ||
+		mSeedType == SeedType::SEED_LILYPAD || mSeedType == SeedType::SEED_FLOWERPOT)
+	{
+		DrawLevelOverlay(g);
 	}
 }
 
@@ -4476,6 +4985,44 @@ void Plant::CobCannonFire(int theTargetX, int theTargetY)
 
 void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon)
 {
+	if (mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_ICE_FUME)
+	{
+		const LevelingSystem::V2FusionMeta* aMeta = LevelingSystem::GetV2FusionMeta(mFusionType);
+		const int aBaseDmg = aMeta ? aMeta->mPrimaryBaseDmg : 20;
+		unsigned int aFlags = 0U;
+		SetBit(aFlags, static_cast<int>(DamageFlags::DAMAGE_HITS_SHIELD_AND_BODY), true);
+		SetBit(aFlags, static_cast<int>(DamageFlags::DAMAGE_FREEZE), true);
+		DoRowAreaDamage(aBaseDmg, aFlags);
+		mApp->PlayFoley(FoleyType::FOLEY_FUME);
+		mApp->PlayFoley(FoleyType::FOLEY_SNOW_PEA_SPARKLES);
+		return;
+	}
+	if (mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_ICE_GLOOM)
+	{
+		const LevelingSystem::V2FusionMeta* aMeta = LevelingSystem::GetV2FusionMeta(mFusionType);
+		const int aBaseDmg = aMeta ? aMeta->mPrimaryBaseDmg : 20;
+		unsigned int aFlags = 0U;
+		SetBit(aFlags, static_cast<int>(DamageFlags::DAMAGE_HITS_SHIELD_AND_BODY), true);
+		SetBit(aFlags, static_cast<int>(DamageFlags::DAMAGE_FREEZE), true);
+		DoRowAreaDamage(aBaseDmg, aFlags);
+		mApp->PlayFoley(FoleyType::FOLEY_SNOW_PEA_SPARKLES);
+		return;
+	}
+	if (mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_BUTTER_GLOOM)
+	{
+		const LevelingSystem::V2FusionMeta* aMeta = LevelingSystem::GetV2FusionMeta(mFusionType);
+		const int aBaseDmg = aMeta ? aMeta->mPrimaryBaseDmg : 20;
+		DoRowAreaDamage(aBaseDmg, 2U);
+		mApp->PlayFoley(FoleyType::FOLEY_FUME);
+		return;
+	}
+	if (mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_CAB_KERNEL ||
+		mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_TRIFROST_PULT ||
+		mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_SUPER_PULT)
+	{
+		FireLobCompositeVolley(theTargetZombie, theRow);
+		return;
+	}
 	if (mSeedType == SeedType::SEED_FUMESHROOM)
 	{
 		DoRowAreaDamage(20, 2U);
@@ -4677,6 +5224,32 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 	}
 
 	Projectile* aProjectile = mBoard->AddProjectile(aOriginX, aOriginY, mRenderOrder - 1, theRow, aProjectileType);
+	StampProjectileSource(aProjectile, this);
+	if (mBoard && mBoard->IsPlantLevelingActive())
+	{
+		const SeedType aEffSeed = ResolveEffectiveSeed(this);
+		const auto aSub = LevelingSystem::GetPlantGrowthSubClass(aEffSeed, mFusionType);
+		if (aSub == LevelingSystem::PlantGrowthSubClass::PrecisionShooter && mPlantLevel >= 3)
+		{
+			mShotCounter++;
+			if (mShotCounter % 6 == 0)
+			{
+				aProjectile->mDamageTraitMult = LevelingSystem::GetPrecisionEveryNthShotDmgMult(mPlantLevel);
+			}
+		}
+		else if (aEffSeed == SeedType::SEED_CABBAGEPULT && !IsV2Fused() && mPlantLevel >= 3)
+		{
+			mShotCounter++;
+			if (mShotCounter % 4 == 0)
+			{
+				aProjectile->mDamageTraitMult = LevelingSystem::GetCabbageEvery4thThrowDmgMult(mPlantLevel);
+			}
+		}
+		if (aProjectileType == ProjectileType::PROJECTILE_SNOWPEA || aProjectileType == ProjectileType::PROJECTILE_WINTERMELON)
+		{
+			aProjectile->mChillDurationCs = LevelingSystem::GetChillDurationCsForPlant(aEffSeed, mFusionType, mPlantLevel);
+		}
+	}
 	aProjectile->mDamageRangeFlags = GetDamageRangeFlags(thePlantWeapon);
 
 	if (mSeedType == SeedType::SEED_CABBAGEPULT || mSeedType == SeedType::SEED_KERNELPULT ||
@@ -4804,7 +5377,15 @@ Zombie* Plant::FindTargetZombie(int theRow, PlantWeapon thePlantWeapon)
 
 		if (mSeedType != SeedType::SEED_CATTAIL)
 		{
-			if (mSeedType == SeedType::SEED_GLOOMSHROOM)
+			if (mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_BUTTER_GLOOM)
+			{
+				if (aRowDeviation < -2 || aRowDeviation > 2)
+				{
+					continue;
+				}
+			}
+			else if (mSeedType == SeedType::SEED_GLOOMSHROOM ||
+				mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_ICE_GLOOM)
 			{
 				if (aRowDeviation < -1 || aRowDeviation > 1)
 				{
@@ -5165,6 +5746,29 @@ Rect Plant::GetPlantAttackRect(PlantWeapon thePlantWeapon)
 	{
 		aRect = Rect(mX, mY, mWidth - 20, mHeight);
 	}
+	else if (IsV2Fused())
+	{
+		switch (mFusionType)
+		{
+		case LevelingSystem::PlantFusionType::FUSION_V2_ICE_FUME:
+		{
+			const int aExtraPx = (mBoard && mBoard->IsPlantLevelingActive())
+				? LevelingSystem::GetFumeExtraRangePx(mPlantLevel, mFusionType)
+				: 0;
+			aRect = Rect(mX + 60, mY, 400 + aExtraPx, mHeight); // 5 tiles base (5.5 tiles at Lv.5)
+			break;
+		}
+		case LevelingSystem::PlantFusionType::FUSION_V2_ICE_GLOOM:
+			aRect = Rect(mX - 80, mY - 80, 240, 240);
+			break;
+		case LevelingSystem::PlantFusionType::FUSION_V2_BUTTER_GLOOM:
+			aRect = Rect(mX - 160, mY - 160, 400, 400); // 5x5 target detection for 8-way kernel ring
+			break;
+		default:
+			aRect = Rect(mX + 60, mY, BOARD_WIDTH, mHeight);
+			break;
+		}
+	}
 	else if (thePlantWeapon == PlantWeapon::WEAPON_SECONDARY && mSeedType == SeedType::SEED_SPLITPEA)
 	{
 		aRect = Rect(0, mY, mX + 16, mHeight);
@@ -5180,7 +5784,14 @@ Rect Plant::GetPlantAttackRect(PlantWeapon thePlantWeapon)
 	case SeedType::SEED_TORCHWOOD:      aRect = Rect(mX + 50,       mY,             30,                 mHeight);               break;
 	case SeedType::SEED_PUFFSHROOM:
 	case SeedType::SEED_SEASHROOM:      aRect = Rect(mX + 60,       mY,             230,                mHeight);               break;
-	case SeedType::SEED_FUMESHROOM:     aRect = Rect(mX + 60,       mY,             340,                mHeight);               break;
+	case SeedType::SEED_FUMESHROOM:
+	{
+		const int aExtraPx = (mBoard && mBoard->IsPlantLevelingActive())
+			? LevelingSystem::GetFumeExtraRangePx(mPlantLevel, mFusionType)
+			: 0;
+		aRect = Rect(mX + 60, mY, 340 + aExtraPx, mHeight);
+		break;
+	}
 	case SeedType::SEED_GLOOMSHROOM:    aRect = Rect(mX - 80,       mY - 80,        240,                240);                   break;
 	case SeedType::SEED_TANGLEKELP:     aRect = Rect(mX,            mY,             mWidth,             mHeight);               break;
 	case SeedType::SEED_CATTAIL:        aRect = Rect(-BOARD_WIDTH,  -BOARD_HEIGHT,  BOARD_WIDTH * 2,    BOARD_HEIGHT * 2);      break;
@@ -5226,6 +5837,860 @@ void Plant::PlayIdleAnim(float theRate)
 		if (mApp->IsIZombieLevel())
 		{
 			aBodyReanim->mAnimRate = 0.0f;
+		}
+	}
+}
+
+void Plant::GrantLevelXp(int theDeltaXp)
+{
+	if (!mBoard || !mBoard->IsPlantLevelingActive() || mDead || mApp->mPlayingDemoBuffer || theDeltaXp <= 0)
+		return;
+	const SeedType aEffSeed = ResolveEffectiveSeed(this);
+	if (!IsV2Fused() && !LevelingSystem::CanPlantGainLevelXp(aEffSeed))
+		return;
+
+	const int aOldLevel = mPlantLevel;
+	mPlantXp = std::clamp(mPlantXp + theDeltaXp, 0, LevelingSystem::MAX_PLANT_XP);
+	const int aNewLevel = LevelingSystem::GetPlantLevelForXp(mPlantXp);
+	mXpBarTimer = 260;
+
+	if (aNewLevel > aOldLevel)
+	{
+		mPlantLevel = aNewLevel;
+		const int aBaseHp = std::max(1, mBaseMaxHealth);
+		if (!IsV2Fused() && aEffSeed == SeedType::SEED_SPIKEROCK)
+		{
+			mPlantMaxHealth = LevelingSystem::GetSpikerockMaxHealthForLevel(aNewLevel);
+		}
+		else
+		{
+			mPlantMaxHealth = std::max(1, static_cast<int>(std::lround(
+				static_cast<float>(aBaseHp) * LevelingSystem::GetPlantMaxHealthMultForSeed(aEffSeed, aNewLevel, mFusionType))));
+		}
+		const int aHealPct = LevelingSystem::GetPlantLevelUpHealPercent(aNewLevel);
+		const int aHealAmt = static_cast<int>(std::lround(
+			static_cast<float>(mPlantMaxHealth) * (static_cast<float>(aHealPct) / 100.0f)));
+		mPlantHealth = std::min(mPlantMaxHealth, mPlantHealth + aHealAmt);
+
+		// Sun-shroom Lv.3+ matures 15% faster (apply once when crossing Lv.3).
+		if (aEffSeed == SeedType::SEED_SUNSHROOM && aOldLevel < 3 && aNewLevel >= 3 &&
+			mState == PlantState::STATE_SUNSHROOM_SMALL && mStateCountdown > 0)
+		{
+			mStateCountdown = std::max(1, static_cast<int>(std::lround(
+				static_cast<float>(mStateCountdown) * LevelingSystem::GetSunShroomMatureMult(aNewLevel))));
+		}
+
+		mLevelUpFlashCounter = 40;
+		mBoard->AddFloatingLevelText(
+			static_cast<float>(mX) + static_cast<float>(mWidth) * 0.5f,
+			static_cast<float>(mY) + 12.0f,
+			"LV" + std::to_string(aNewLevel) + "\xE2\x86\x91",
+			LevelingSystem::GetLevelBadgeBorderColor(aNewLevel, false));
+	}
+	else
+	{
+		mPlantLevel = aNewLevel;
+	}
+}
+
+void Plant::GrantCappedDamageXp(int theActualDamage, bool theIsSecondary)
+{
+	if (!mBoard || !mBoard->IsPlantLevelingActive() || mDead || mApp->mPlayingDemoBuffer || theActualDamage <= 0)
+		return;
+	const SeedType aEffSeed = ResolveEffectiveSeed(this);
+	if (!IsV2Fused() && !LevelingSystem::CanPlantGainLevelXp(aEffSeed))
+		return;
+
+	const int32_t aNowSec = static_cast<int32_t>(mBoard->mBoardUpdateCounter / 100U);
+	if (aNowSec != mDmgXpSecondStart)
+	{
+		mDmgXpSecondStart = aNowSec;
+		mDmgXpThisSecond = 0;
+	}
+
+	const int aCap = IsV2Fused()
+		? LevelingSystem::ATTACKER_XP_MAX_PER_SECOND
+		: LevelingSystem::GetPlantXpCapPerSecond(aEffSeed);
+	const int aRemaining = aCap - mDmgXpThisSecond;
+	if (aRemaining <= 0)
+		return;
+
+	const int aRawXp = LevelingSystem::ComputeDamageXpWithScale(theActualDamage, theIsSecondary, mXpDamageAccum);
+	if (aRawXp <= 0)
+		return;
+
+	const int aGranted = std::min(aRawXp, aRemaining);
+	mDmgXpThisSecond += aGranted;
+	GrantLevelXp(aGranted);
+}
+
+void Plant::GrantSupportXp(int theXp, bool theApplyCap)
+{
+	if (!mBoard || !mBoard->IsPlantLevelingActive() || mDead || mApp->mPlayingDemoBuffer || theXp <= 0)
+		return;
+	if (!theApplyCap)
+	{
+		GrantLevelXp(theXp);
+		return;
+	}
+
+	const SeedType aEffSeed = ResolveEffectiveSeed(this);
+	if (!IsV2Fused() && !LevelingSystem::CanPlantGainLevelXp(aEffSeed))
+		return;
+
+	const int32_t aNowSec = static_cast<int32_t>(mBoard->mBoardUpdateCounter / 100U);
+	if (aNowSec != mDmgXpSecondStart)
+	{
+		mDmgXpSecondStart = aNowSec;
+		mDmgXpThisSecond = 0;
+	}
+
+	const int aCap = LevelingSystem::GetPlantXpCapPerSecond(aEffSeed);
+	const int aRemaining = aCap - mDmgXpThisSecond;
+	if (aRemaining <= 0)
+		return;
+
+	const int aGranted = std::min(theXp, aRemaining);
+	mDmgXpThisSecond += aGranted;
+	GrantLevelXp(aGranted);
+}
+
+void Plant::GrantDamageXp(int theActualDamage)
+{
+	GrantCappedDamageXp(theActualDamage, false);
+}
+
+void Plant::GrantTankDamageXp(int theDamageTaken)
+{
+	if (!mBoard || !mBoard->IsPlantLevelingActive() || mDead || mApp->mPlayingDemoBuffer || theDamageTaken <= 0)
+		return;
+
+	// Always record last damage/bite timestamps even when XP/s cap is already reached (prevents Wall Lv.5 OOC regen while chewed!).
+	mLastDamagedTime = static_cast<int>(mBoard->mBoardUpdateCounter);
+	mLastBittenAge = mPlantAge;
+
+	const SeedType aEffSeed = ResolveEffectiveSeed(this);
+	if (!IsV2Fused() && !LevelingSystem::CanPlantGainLevelXp(aEffSeed))
+		return;
+
+	const int aNowSec = static_cast<int>(mBoard->mBoardUpdateCounter / 100U);
+	if (aNowSec != mTankXpSecondStart)
+	{
+		mTankXpSecondStart = aNowSec;
+		mTankXpThisSecond = 0;
+	}
+
+	const int aCap = IsV2Fused()
+		? LevelingSystem::TANK_XP_MAX_PER_SECOND
+		: LevelingSystem::GetPlantXpCapPerSecond(aEffSeed);
+	const int aRemaining = aCap - mTankXpThisSecond;
+	if (aRemaining <= 0)
+		return;
+
+	int aRawXp = 0;
+	if (LevelingSystem::GetPlantGrowthRole(aEffSeed, mFusionType) == LevelingSystem::PlantGrowthRole::SUN_PRODUCER)
+	{
+		const int64_t aTotal = static_cast<int64_t>(std::max(0, mXpDamageAccum)) + static_cast<int64_t>(theDamageTaken);
+		aRawXp = static_cast<int>(aTotal / LevelingSystem::SUN_PRODUCER_BITE_DAMAGE_PER_XP);
+		mXpDamageAccum = static_cast<int>(aTotal % LevelingSystem::SUN_PRODUCER_BITE_DAMAGE_PER_XP);
+	}
+	else
+	{
+		aRawXp = LevelingSystem::ComputeDamageXp(theDamageTaken, mXpDamageAccum);
+	}
+	if (aRawXp <= 0)
+		return;
+
+	const int aGranted = std::min(aRawXp, aRemaining);
+	mTankXpThisSecond += aGranted;
+	GrantLevelXp(aGranted);
+}
+
+void Plant::RefreshStatsForLevelingState()
+{
+	const SeedType aEffSeed = ResolveEffectiveSeed(this);
+	if (mBaseMaxHealth <= 0)
+	{
+		mBaseMaxHealth = std::max(1, LevelingSystem::GetPlantBaseMaxHealth(aEffSeed, mFusionType));
+	}
+
+	const int aPrevMax = std::max(1, mPlantMaxHealth);
+	const float aHpRatio = std::clamp(static_cast<float>(mPlantHealth) / static_cast<float>(aPrevMax), 0.0f, 1.0f);
+
+	const int aClampedXp = std::clamp(mPlantXp, 0, LevelingSystem::MAX_PLANT_XP);
+	mPlantXp = aClampedXp;
+	const bool aCanLevel = IsV2Fused() || LevelingSystem::CanPlantGainLevelXp(aEffSeed);
+	mPlantLevel = aCanLevel ? LevelingSystem::GetPlantLevelForXp(aClampedXp) : 1;
+
+	const bool aActive = mBoard && mBoard->IsPlantLevelingActive() && aCanLevel;
+	if (aActive)
+	{
+		if (!IsV2Fused() && aEffSeed == SeedType::SEED_SPIKEROCK)
+		{
+			mPlantMaxHealth = LevelingSystem::GetSpikerockMaxHealthForLevel(mPlantLevel);
+		}
+		else
+		{
+			mPlantMaxHealth = std::max(1, static_cast<int>(std::lround(
+				static_cast<float>(mBaseMaxHealth) * LevelingSystem::GetPlantMaxHealthMultForSeed(aEffSeed, mPlantLevel, mFusionType))));
+		}
+	}
+	else
+	{
+		mPlantMaxHealth = std::max(1, mBaseMaxHealth);
+	}
+
+	if (const LevelingSystem::V2FusionMeta* aMeta = LevelingSystem::GetV2FusionMeta(mFusionType))
+	{
+		mSubclass = (mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_SUN_PUMPKIN)
+			? PlantSubClass::SUBCLASS_NORMAL
+			: PlantSubClass::SUBCLASS_SHOOTER;
+		mLaunchRate = aMeta->mBaseLaunchRateCs;
+	}
+
+	if (mPlantHealth > 0)
+	{
+		mPlantHealth = std::clamp(static_cast<int>(std::lround(static_cast<float>(mPlantMaxHealth) * aHpRatio)), 1, mPlantMaxHealth);
+	}
+}
+
+void Plant::ApplyV2Fusion(LevelingSystem::PlantFusionType theFusion)
+{
+	const LevelingSystem::V2FusionMeta* aMeta = LevelingSystem::GetV2FusionMeta(theFusion);
+	if (!aMeta)
+		return;
+
+	const int aPrevMax = std::max(1, mPlantMaxHealth);
+	const float aHpRatio = std::clamp(static_cast<float>(mPlantHealth) / static_cast<float>(aPrevMax), 0.0f, 1.0f);
+
+	// Preserve host XP & level cleanly (zero free XP jumps).
+	mFusionType = theFusion;
+	mPlantXp = std::clamp(mPlantXp, 0, LevelingSystem::MAX_PLANT_XP);
+	mPlantLevel = LevelingSystem::GetPlantLevelForXp(mPlantXp);
+	mVolleyCounter = 0;
+	mShotCounter = 0;
+	mLastTargetZombieID = 0;
+	mConsecutiveTargetHits = 0;
+	mShootingCounter = 0;
+
+	if (theFusion == LevelingSystem::PlantFusionType::FUSION_V2_SUN_PUMPKIN)
+	{
+		mSubclass = PlantSubClass::SUBCLASS_NORMAL;
+		mLaunchRate = aMeta->mBaseLaunchRateCs;
+		mLaunchCounter = Sexy::Rand(300) + 300; // Initial sun pop in 3-6s (deterministic engine RNG)
+		mRegenTickTimer = 0;
+		mThornsTickTimer = 0;
+
+		mBaseMaxHealth = LevelingSystem::GetPlantBaseMaxHealth(SeedType::SEED_PUMPKINSHELL, mFusionType);
+		if (mBoard && mBoard->IsPlantLevelingActive())
+		{
+			mPlantMaxHealth = std::max(1, static_cast<int>(std::lround(
+				static_cast<float>(mBaseMaxHealth) *
+				LevelingSystem::GetPlantMaxHealthMultForSeed(SeedType::SEED_PUMPKINSHELL, mPlantLevel, mFusionType))));
+		}
+		else
+		{
+			mPlantMaxHealth = std::max(1, mBaseMaxHealth);
+		}
+		if (mPlantHealth >= aPrevMax)
+		{
+			mPlantHealth = mPlantMaxHealth;
+		}
+		else
+		{
+			const int aRatioHp = std::clamp(
+				static_cast<int>(std::lround(static_cast<float>(mPlantMaxHealth) * aHpRatio)),
+				1,
+				mPlantMaxHealth);
+			mPlantHealth = std::clamp(std::max(mPlantHealth, aRatioHp), 1, mPlantMaxHealth);
+		}
+	}
+	else
+	{
+		mSubclass = PlantSubClass::SUBCLASS_SHOOTER;
+		mLaunchRate = aMeta->mBaseLaunchRateCs;
+		mLaunchCounter = std::clamp(mLaunchCounter, 1, std::max(1, mLaunchRate / 2));
+
+		mBaseMaxHealth = aMeta->mBaseHp;
+		if (mBoard && mBoard->IsPlantLevelingActive())
+		{
+			mPlantMaxHealth = std::max(1, static_cast<int>(std::lround(
+				static_cast<float>(mBaseMaxHealth) * LevelingSystem::GetPlantMaxHealthMultForSeed(mSeedType, mPlantLevel, mFusionType))));
+		}
+		else
+		{
+			mPlantMaxHealth = mBaseMaxHealth;
+		}
+		mPlantHealth = std::clamp(static_cast<int>(std::lround(static_cast<float>(mPlantMaxHealth) * aHpRatio)), 1, mPlantMaxHealth);
+	}
+	mLevelUpFlashCounter = 45;
+	mXpBarTimer = 260;
+
+	if (mBoard)
+	{
+		const std::string aPopup = LevelingSystem::GetFusionPopupText(theFusion);
+		if (!aPopup.empty())
+		{
+			mBoard->AddFloatingLevelText(
+				static_cast<float>(mX) + static_cast<float>(mWidth) * 0.5f,
+				static_cast<float>(mY) + 8.0f,
+				aPopup,
+				aMeta->mTintColor);
+		}
+		mApp->AddPvzpParticle(mX + 40, mY + 40, mRenderOrder + 5, ParticleEffect::PARTICLE_IMITATER_MORPH);
+		mApp->PlayFoley(FoleyType::FOLEY_PLANTGROW);
+	}
+}
+
+void Plant::UpdateV2Traits()
+{
+	if (!mBoard || !mBoard->IsPlantLevelingActive() || mDead || mSquished || mApp->mPlayingDemoBuffer)
+		return;
+
+	const SeedType aEffSeed = ResolveEffectiveSeed(this);
+	const bool aIsSunPumpkin = (mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_SUN_PUMPKIN);
+	if (IsV2Fused() && !aIsSunPumpkin)
+		return;
+	if (aIsSunPumpkin && (!IsOnBoard() || mBoard->mPaused || mApp->IsIZombieLevel()))
+		return;
+
+	// 1. Wall-nut / Tall-nut / Pumpkin Lv.3 Shell Thorns (6 dmg/s) & Torchwood Lv.5 Flame Shell (12 dmg/s).
+	const int aThornsDps = LevelingSystem::GetWallThornsDps(aEffSeed, mPlantLevel);
+	if (aThornsDps > 0)
+	{
+		mThornsTickTimer++;
+		if (mThornsTickTimer >= 100)
+		{
+			mThornsTickTimer = 0;
+			if (mBoard->GetTopPlantAt(mPlantCol, mRow, PlantPriority::TOPPLANT_EATING_ORDER) == this)
+			{
+				const Rect aPlantRect = GetPlantRect();
+				for (Zombie* aZombie : mBoard->mZombies)
+				{
+					if (!aZombie || aZombie->mDead || aZombie->IsDeadOrDying() || aZombie->mMindControlled)
+						continue;
+					if (!aZombie->mIsEating || aZombie->mRow != mRow)
+						continue;
+					if (GetRectOverlap(aPlantRect, aZombie->GetZombieAttackRect()) > 0)
+					{
+						aZombie->TakeDamage(aThornsDps, static_cast<unsigned int>(1U << DamageFlags::DAMAGE_BYPASSES_SHIELD));
+					}
+				}
+			}
+		}
+	}
+	else
+	{
+		mThornsTickTimer = 0;
+	}
+
+	// 1b. Sun Pumpkin (FUSION_V2_SUN_PUMPKIN): steady in-combat regen + sun drop + self/inner burst heal.
+	// Replaces standard Wall OOC regen below so mRegenTickTimer never double-ticks.
+	if (aIsSunPumpkin)
+	{
+		const int aPassiveRegen = LevelingSystem::GetSunPumpkinPassiveRegenPerSec(mPlantLevel);
+		if (aPassiveRegen > 0 && mPlantHealth > 0 && mPlantHealth < mPlantMaxHealth)
+		{
+			mRegenTickTimer++;
+			if (mRegenTickTimer >= 100)
+			{
+				mRegenTickTimer = 0;
+				mPlantHealth = std::min(mPlantMaxHealth, mPlantHealth + aPassiveRegen);
+			}
+		}
+		else
+		{
+			mRegenTickTimer = 0;
+		}
+
+		const bool aCanProduce =
+			!mBoard->HasLevelAwardDropped() &&
+			mApp->mGameMode != GameMode::GAMEMODE_UPSELL &&
+			mApp->mGameMode != GameMode::GAMEMODE_INTRO &&
+			!(mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_LAST_STAND &&
+				mBoard->mChallenge && mBoard->mChallenge->mChallengeState != ChallengeState::STATECHALLENGE_LAST_STAND_ONSLAUGHT);
+
+		if (aCanProduce)
+		{
+			mLaunchCounter--;
+			if (mLaunchCounter <= 100 && mLaunchCounter > 0)
+			{
+				const int aFlashCountdown = PvzpAnimateCurve(100, 0, mLaunchCounter, 0, 100, PvzpCurves::CURVE_LINEAR);
+				mEatenFlashCountdown = std::max(mEatenFlashCountdown, aFlashCountdown);
+			}
+			if (mLaunchCounter <= 0)
+			{
+				int aNextInterval = mLaunchRate + Sexy::Rand(150);
+				if (mPlantLevel > 1)
+				{
+					aNextInterval = std::max(100, static_cast<int>(std::lround(
+						static_cast<float>(aNextInterval) *
+						LevelingSystem::GetPlantIntervalMultForSeed(SeedType::SEED_PUMPKINSHELL, mPlantLevel, mFusionType))));
+				}
+				mLaunchCounter = aNextInterval;
+				// Note: Plant has no mLightCounter field; reuse Sunflower's mEatenFlashCountdown (decremented in Animate()).
+				mEatenFlashCountdown = std::max(mEatenFlashCountdown, 65);
+				mApp->PlayFoley(FoleyType::FOLEY_SPAWN_SUN);
+
+				mBoard->AddCoin(mX, mY, CoinType::COIN_SUN, CoinMotion::COIN_MOTION_FROM_PLANT);
+				mVolleyCounter++;
+				const int aBonusCycle = LevelingSystem::GetSunPumpkinBonusSunCycle(mPlantLevel);
+				if (aBonusCycle > 0 && (mVolleyCounter % aBonusCycle == 0))
+				{
+					mBoard->AddCoin(mX + 12, mY - 4, CoinType::COIN_SUN, CoinMotion::COIN_MOTION_FROM_PLANT);
+				}
+
+				const int aSelfHeal = LevelingSystem::GetSunPumpkinDropSelfHeal(mPlantLevel);
+				if (aSelfHeal > 0 && mPlantHealth > 0 && mPlantHealth < mPlantMaxHealth)
+				{
+					const int aBeforeHp = mPlantHealth;
+					mPlantHealth = std::min(mPlantMaxHealth, mPlantHealth + aSelfHeal);
+					const int aActualHeal = mPlantHealth - aBeforeHp;
+					if (aActualHeal > 0)
+					{
+						mBoard->AddFloatingLevelText(
+							static_cast<float>(mX) + 40.0f,
+							static_cast<float>(mY) + 14.0f,
+							std::format("+{}", aActualHeal),
+							Color(148, 255, 132, 255));
+						mBoard->mLevelVfx.SpawnAmbientSparkle(
+							static_cast<float>(mX) + 40.0f,
+							static_cast<float>(mY) + 38.0f,
+							Color(255, 224, 96, 255));
+					}
+				}
+
+				const int aInnerHeal = LevelingSystem::GetSunPumpkinDropInnerHeal(mPlantLevel);
+				if (aInnerHeal > 0)
+				{
+					Plant* aInner = mBoard->GetTopPlantAt(mPlantCol, mRow, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
+					if (aInner && aInner != this && !aInner->mDead && !aInner->mSquished &&
+						aInner->mPlantHealth > 0 && aInner->mPlantHealth < aInner->mPlantMaxHealth)
+					{
+						const int aInnerBefore = aInner->mPlantHealth;
+						aInner->mPlantHealth = std::min(aInner->mPlantMaxHealth, aInner->mPlantHealth + aInnerHeal);
+						const int aInnerActual = aInner->mPlantHealth - aInnerBefore;
+						if (aInnerActual > 0)
+						{
+							mBoard->AddFloatingLevelText(
+								static_cast<float>(aInner->mX) + 40.0f,
+								static_cast<float>(aInner->mY) - 2.0f,
+								std::format("+{}", aInnerActual),
+								Color(180, 255, 160, 255));
+						}
+					}
+				}
+
+				// Deterministic Sun-cycle XP (bypasses per-second cap, matching Sunflower).
+				GrantSupportXp(25, false);
+			}
+		}
+		return;
+	}
+
+	// 2. Wall Lv.5 Slow Repair (12 HP/s after 5s OOC), Plantern Lv.5 Dew Mend (10 HP/s in fog), Carrier Lv.3 Anchored (5 HP/s alone).
+	const int aRegenDps = LevelingSystem::GetWallRegenPerSec(aEffSeed, mPlantLevel);
+	if (aRegenDps > 0 && mPlantHealth > 0 && mPlantHealth < mPlantMaxHealth)
+	{
+		bool aCanRegen = false;
+		if (aEffSeed == SeedType::SEED_WALLNUT || aEffSeed == SeedType::SEED_TALLNUT || aEffSeed == SeedType::SEED_PUMPKINSHELL)
+		{
+			aCanRegen = (mPlantAge - mLastBittenAge >= LevelingSystem::GetWallRegenDelayCs());
+		}
+		else if (aEffSeed == SeedType::SEED_PLANTERN)
+		{
+			aCanRegen = mBoard->StageHasFog();
+		}
+		else if (aEffSeed == SeedType::SEED_LILYPAD || aEffSeed == SeedType::SEED_FLOWERPOT)
+		{
+			aCanRegen = (mBoard->GetTopPlantAt(mPlantCol, mRow, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION) == nullptr);
+		}
+
+		if (aCanRegen)
+		{
+			mRegenTickTimer++;
+			if (mRegenTickTimer >= 100)
+			{
+				mRegenTickTimer = 0;
+				mPlantHealth = std::min(mPlantMaxHealth, mPlantHealth + aRegenDps);
+			}
+		}
+		else
+		{
+			mRegenTickTimer = 0;
+		}
+	}
+	else
+	{
+		mRegenTickTimer = 0;
+	}
+
+	// 3. Garlic XP (+30/redirect), Lv.3 Pungent Stumble (1.5s 0.75x slow), Lv.5 Acrid Bite (10 dmg on bite).
+	if (aEffSeed == SeedType::SEED_GARLIC)
+	{
+		const Rect aPlantRect = GetPlantRect();
+		const int aSlowCs = LevelingSystem::GetGarlicSlowDurationCs(mPlantLevel);
+		const int aBiteDmg = LevelingSystem::GetGarlicBiteDamage(mPlantLevel);
+		const float aSlowDrag = 1.0f - LevelingSystem::GetGarlicSlowFactor();
+		for (Zombie* aZombie : mBoard->mZombies)
+		{
+			if (!aZombie || aZombie->mDead || aZombie->IsDeadOrDying() || !aZombie->mYuckyFace)
+				continue;
+			if (aZombie->mRow == mRow && aZombie->mYuckyFaceCounter == 1 &&
+				GetRectOverlap(aPlantRect, aZombie->GetZombieAttackRect()) >= -10)
+			{
+				GrantLevelXp(LevelingSystem::GARLIC_REDIRECT_XP);
+				if (aBiteDmg > 0)
+				{
+					aZombie->TakeDamage(aBiteDmg, static_cast<unsigned int>(1U << DamageFlags::DAMAGE_BYPASSES_SHIELD));
+				}
+			}
+			else if (aSlowCs > 0 && abs(aZombie->mRow - mRow) <= 1 &&
+				aZombie->mYuckyFaceCounter >= 170 && aZombie->mYuckyFaceCounter < 170 + aSlowCs &&
+				aZombie->mChilledCounter == 0 && !aZombie->IsImmobilizied() && !aZombie->ZombieNotWalking() &&
+				std::abs(static_cast<float>(mX) - aZombie->mPosX) < 160.0f)
+			{
+				aZombie->mPosX += aZombie->mVelX * aSlowDrag;
+			}
+		}
+	}
+
+	// 4. Spikerock Lv.5 Regrow Spine (+50 HP every 45s out of crush combat).
+	if (aEffSeed == SeedType::SEED_SPIKEROCK && mPlantLevel >= 5 && mPlantHealth > 0 && mPlantHealth < mPlantMaxHealth)
+	{
+		const int aRegrowCs = LevelingSystem::GetSpikerockRegrowIntervalCs(mPlantLevel);
+		if (aRegrowCs > 0 && (mPlantAge - mLastCrushAge >= aRegrowCs))
+		{
+			mLastCrushAge = mPlantAge;
+			mPlantHealth = std::min(mPlantMaxHealth, mPlantHealth + 50);
+			if (Reanimation* aBodyReanim = mApp->ReanimationTryToGet(mBodyReanimID))
+			{
+				if (mPlantHealth > 300)
+					aBodyReanim->AssignRenderGroupToTrack("bigspike3", RENDER_GROUP_NORMAL);
+				if (mPlantHealth > 150)
+					aBodyReanim->AssignRenderGroupToTrack("bigspike2", RENDER_GROUP_NORMAL);
+			}
+		}
+	}
+
+	// 5. Umbrella Leaf flag XP (+10 XP per flag wave reached).
+	if (aEffSeed == SeedType::SEED_UMBRELLA)
+	{
+		const int aFlagCount = mBoard->mCurrentWave / 10;
+		if (aFlagCount > mCycleCounter)
+		{
+			mCycleCounter = aFlagCount;
+			GrantLevelXp(LevelingSystem::UMBRELLA_FLAG_XP);
+		}
+	}
+
+	// 6. Plantern (+10 XP / 10s active) & Carrier (+1 XP / 10s carrying a plant).
+	if (aEffSeed == SeedType::SEED_PLANTERN)
+	{
+		mPassiveXpTimer++;
+		if (mPassiveXpTimer >= 1000)
+		{
+			mPassiveXpTimer = 0;
+			GrantLevelXp(LevelingSystem::PLANTERN_10S_XP);
+		}
+	}
+	else if (aEffSeed == SeedType::SEED_LILYPAD || aEffSeed == SeedType::SEED_FLOWERPOT)
+	{
+		if (mBoard->GetTopPlantAt(mPlantCol, mRow, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION) != nullptr)
+		{
+			mPassiveXpTimer++;
+			if (mPassiveXpTimer >= 1000)
+			{
+				mPassiveXpTimer = 0;
+				GrantLevelXp(LevelingSystem::CARRIER_10S_XP);
+			}
+		}
+	}
+}
+
+void Plant::FireButterGloomVolley()
+{
+	const LevelingSystem::V2FusionMeta* aMeta = LevelingSystem::GetV2FusionMeta(mFusionType);
+	if (!aMeta || !mBoard)
+		return;
+
+	const bool aLevelingActive = mBoard->IsPlantLevelingActive();
+	const bool aIsButterVolley = (aMeta->mButterVolleyInterval > 0 && mVolleyCounter > 0 &&
+		(mVolleyCounter % aMeta->mButterVolleyInterval == 0));
+
+	// Every 3rd volley: coat nearest 3 zombies in 3x3 (or ALL in 3x3 at Lv.3+) with bonus butter dmg + DR stun!
+	if (aIsButterVolley)
+	{
+		const Rect aBurstRect(mX - 80, mY - 80, 240, 240);
+		const int aDamageRangeFlags = GetDamageRangeFlags(PlantWeapon::WEAPON_PRIMARY);
+		std::vector<std::pair<float, Zombie*>> aTargets;
+		const float aCx = static_cast<float>(mX) + 40.0f;
+		const float aCy = static_cast<float>(mY) + 40.0f;
+
+		for (Zombie* aZombie : mBoard->mZombies)
+		{
+			if (!aZombie || aZombie->mDead || aZombie->IsDeadOrDying() || aZombie->mMindControlled)
+				continue;
+			const int aDiffY = (aZombie->mZombieType == ZombieType::ZOMBIE_BOSS) ? 0 : (aZombie->mRow - mRow);
+			if (aDiffY < -1 || aDiffY > 1)
+				continue;
+			if (!aZombie->EffectedByDamage(static_cast<unsigned int>(aDamageRangeFlags)))
+				continue;
+			const Rect aZRect = aZombie->GetZombieRect();
+			if (GetRectOverlap(aBurstRect, aZRect) > 0)
+			{
+				const float aDist = Distance2D(aCx, aCy, static_cast<float>(aZRect.mX + aZRect.mWidth / 2), static_cast<float>(aZRect.mY + aZRect.mHeight / 2));
+				aTargets.push_back({ aDist, aZombie });
+			}
+		}
+
+		std::sort(aTargets.begin(), aTargets.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+		const size_t aMaxCount = (aLevelingActive && mPlantLevel >= 3)
+			? aTargets.size()
+			: static_cast<size_t>(std::max(0, aMeta->mButterTargetCount));
+		const float aLvMult = (aLevelingActive && mPlantLevel > 1)
+			? LevelingSystem::GetPlantDamageMultForSeed(mSeedType, mPlantLevel, mFusionType)
+			: 1.0f;
+		const int aBonusDmg = std::max(1, static_cast<int>(std::lround(static_cast<float>(aMeta->mSecondaryBaseDmg) * aLvMult)));
+
+		if (!aTargets.empty() && aMaxCount > 0)
+		{
+			mApp->PlayFoley(FoleyType::FOLEY_BUTTER);
+		}
+		for (size_t i = 0; i < std::min(aTargets.size(), aMaxCount); ++i)
+		{
+			Zombie* aZ = aTargets[i].second;
+			const int aHpBefore = GetTotalZombieHp(aZ);
+			const bool aWasAlive = !aZ->IsDeadOrDying();
+			aZ->TakeDamage(aBonusDmg, static_cast<unsigned int>(1U << DamageFlags::DAMAGE_BYPASSES_SHIELD));
+			if (!aZ->IsDeadOrDying())
+			{
+				const bool aIsHeavy = IsHeavyButterTarget(aZ);
+				aZ->TryApplyButterStun(
+					aIsHeavy ? aMeta->mButterStunHeavyCs : aMeta->mButterStunNormalCs,
+					aIsHeavy ? aMeta->mButterImmuneHeavyCs : aMeta->mButterImmuneNormalCs);
+				aZ->AddAttachedParticle(30, 30, ParticleEffect::PARTICLE_BUTTER_SPLAT);
+			}
+			const int aActualDmg = std::max(0, aHpBefore - GetTotalZombieHp(aZ));
+			if (aActualDmg > 0)
+				GrantCappedDamageXp(aActualDmg, true);
+			if (aWasAlive && aZ->IsDeadOrDying())
+			{
+				GrantLevelXp(LevelingSystem::GetZombieKillBonusXp(
+					aZ->mZombieType,
+					GetZombieDefinition(aZ->mZombieType).mZombieValue));
+			}
+		}
+	}
+
+	// Hybrid v3.15 faithful 8-direction ring of golden kernels / glossy butter!
+	const ProjectileType aProjType = aIsButterVolley ? ProjectileType::PROJECTILE_BUTTER : ProjectileType::PROJECTILE_KERNEL;
+	const int aDamageRangeFlags = GetDamageRangeFlags(PlantWeapon::WEAPON_PRIMARY);
+	mApp->PlayFoley(FoleyType::FOLEY_THROW);
+	for (int i = 0; i < 8; ++i)
+	{
+		const float aAngle = static_cast<float>(i) * (static_cast<float>(PI) * 0.25f);
+		Projectile* aProj = mBoard->AddProjectile(mX + 25, mY + 25, mRenderOrder - 1, mRow, aProjType);
+		StampProjectileSource(aProj, this);
+		aProj->mDamageRangeFlags = aDamageRangeFlags;
+		aProj->mMotionType = ProjectileMotion::MOTION_STAR;
+		aProj->mVelX = std::cos(aAngle) * 3.33f;
+		aProj->mVelY = std::sin(aAngle) * 3.33f;
+		aProj->mButterGloomProjectile = true;
+		aProj->mIsSecondaryVolleyShot = true;
+		aProj->mCustomBaseDamage = aIsButterVolley ? 60 : 30;
+		if (aIsButterVolley)
+		{
+			aProj->mButterStunCs = aMeta->mButterStunNormalCs;
+			aProj->mButterStunHeavyCs = aMeta->mButterStunHeavyCs;
+			aProj->mButterImmuneCs = aMeta->mButterImmuneNormalCs;
+			aProj->mButterImmuneHeavyCs = aMeta->mButterImmuneHeavyCs;
+		}
+	}
+}
+
+void Plant::FireLobCompositeVolley(Zombie* theTargetZombie, int theRow)
+{
+	const LevelingSystem::V2FusionMeta* aMeta = LevelingSystem::GetV2FusionMeta(mFusionType);
+	if (!aMeta || !mBoard)
+		return;
+
+	const bool aLevelingActive = mBoard->IsPlantLevelingActive();
+	const int aDamageRangeFlags = GetDamageRangeFlags(PlantWeapon::WEAPON_PRIMARY);
+	const int aButterChance = aLevelingActive
+		? LevelingSystem::GetKernelButterChancePct(mPlantLevel, mFusionType)
+		: aMeta->mButterChanceBasePct;
+
+	auto launchLob = [&](ProjectileType theType, int theOriginX, int theOriginY, float theVelZBias, bool theMiniFrostSplash, int theFrostAdd) -> Projectile*
+	{
+		if (mBoard->GetFlowerPotAt(mPlantCol, mRow))
+		{
+			theOriginY -= 5;
+		}
+		Projectile* aProj = mBoard->AddProjectile(theOriginX, theOriginY, mRenderOrder - 1, theRow, theType);
+		StampProjectileSource(aProj, this);
+		aProj->mDamageRangeFlags = aDamageRangeFlags;
+		aProj->mMiniFrostSplash = theMiniFrostSplash;
+		if (theFrostAdd > 0)
+		{
+			aProj->mFrostBuildupOnHit = theFrostAdd;
+			aProj->mFrostFreezeCs = aMeta->mFreezeDurationCs;
+			aProj->mFrostImmuneCs = aMeta->mFreezeImmuneCs;
+		}
+
+		float aRangeX, aRangeY;
+		if (theTargetZombie)
+		{
+			const Rect aZombieRect = theTargetZombie->GetZombieRect();
+			aRangeX = theTargetZombie->ZombieTargetLeadX(50.0f) - static_cast<float>(theOriginX) - 30.0f;
+			aRangeY = static_cast<float>(aZombieRect.mY - theOriginY);
+			if (theTargetZombie->mZombiePhase == ZombiePhase::PHASE_DOLPHIN_RIDING ||
+				(theTargetZombie->mZombieType == ZombieType::ZOMBIE_POGO && theTargetZombie->mHasObject))
+			{
+				aRangeX -= 60.0f;
+			}
+			else if (theTargetZombie->mZombiePhase == ZombiePhase::PHASE_SNORKEL_WALKING_IN_POOL)
+			{
+				aRangeX -= 40.0f;
+			}
+			if (theTargetZombie->mZombieType == ZombieType::ZOMBIE_BOSS)
+			{
+				aRangeY = static_cast<float>(mBoard->GridToPixelY(8, mRow) - theOriginY);
+			}
+		}
+		else
+		{
+			aRangeX = 700.0f - static_cast<float>(theOriginX);
+			aRangeY = 0.0f;
+		}
+		if (aRangeX < 40.0f)
+			aRangeX = 40.0f;
+
+		aProj->mMotionType = ProjectileMotion::MOTION_LOBBED;
+		aProj->mVelX = aRangeX / 120.0f;
+		aProj->mVelY = 0.0f;
+		aProj->mVelZ = aRangeY / 120.0f - 7.0f + theVelZBias;
+		aProj->mAccZ = 0.115f;
+		return aProj;
+	};
+
+	mApp->PlayFoley(FoleyType::FOLEY_THROW);
+	if (mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_CAB_KERNEL)
+	{
+		const bool aRollButter = (Sexy::Rand(100) < aButterChance);
+		const ProjectileType aCornType = aRollButter ? ProjectileType::PROJECTILE_BUTTER : ProjectileType::PROJECTILE_KERNEL;
+		if (Projectile* aCab = launchLob(ProjectileType::PROJECTILE_CABBAGE, mX + 5, mY - 12, 0.0f, false, 0))
+		{
+			aCab->mV2VisualSprite = static_cast<uint8_t>(LevelingVfx::V2ProjectileSprite::CabKernel);
+		}
+		launchLob(aCornType, aRollButter ? (mX + 12) : (mX + 19), aRollButter ? (mY - 56) : (mY - 37), -0.45f, false, 0);
+		// Lv.5 Extra Kernel: every 8th volley fires 1 bonus non-butter kernel.
+		if (aLevelingActive && mPlantLevel >= 5 && aMeta->mBonusActionIntervalLv5 > 0 &&
+			mVolleyCounter > 0 && (mVolleyCounter % aMeta->mBonusActionIntervalLv5 == 0))
+		{
+			launchLob(ProjectileType::PROJECTILE_KERNEL, mX + 26, mY - 32, -0.85f, false, 0);
+		}
+	}
+	else if (mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_SUPER_PULT)
+	{
+		// Lob ONE giant green super melon that splits into 3 non-frost sub-projectiles on impact.
+		if (Projectile* aMother = launchLob(ProjectileType::PROJECTILE_MELON, mX + 25, mY - 46, -0.25f, false, 0))
+		{
+			aMother->mV2VisualSprite = static_cast<uint8_t>(LevelingVfx::V2ProjectileSprite::SuperPultMother);
+			aMother->mTriFrostMother = true;
+			aMother->mCustomBaseDamage = aMeta->mPrimaryBaseDmg;
+			aMother->mCustomSplashDamage = aMeta->mSplashBaseDmg;
+			aMother->mSplitSourceVolley = mVolleyCounter;
+			aMother->mChillDurationCs = 0;
+		}
+	}
+	else if (mFusionType == LevelingSystem::PlantFusionType::FUSION_V2_TRIFROST_PULT)
+	{
+		// Fusion Mod 4.2 faithful: lob ONE giant icy mother melon that shatters into 3 bouncing sub-projectiles on impact.
+		mApp->PlayFoley(FoleyType::FOLEY_SNOW_PEA_SPARKLES);
+		const int aMelonFrost = aMeta->mFrostPerHit + ((aLevelingActive && mPlantLevel >= 3) ? aMeta->mFrostPerHitLv3Bonus : 0);
+		if (Projectile* aMother = launchLob(ProjectileType::PROJECTILE_WINTERMELON, mX + 25, mY - 46, -0.25f, false, aMelonFrost))
+		{
+			aMother->mV2VisualSprite = static_cast<uint8_t>(LevelingVfx::V2ProjectileSprite::TriFrostMother);
+			aMother->mTriFrostMother = true;
+			aMother->mCustomBaseDamage = aMeta->mPrimaryBaseDmg;
+			aMother->mCustomSplashDamage = aMeta->mSplashBaseDmg;
+			aMother->mSplitSourceVolley = mVolleyCounter;
+			aMother->mChillDurationCs = LevelingSystem::ZOMBIE_CHILL_BASE_DURATION_CS;
+		}
+	}
+}
+
+void Plant::DrawLevelOverlay(Graphics* g, float theHeadSwayX, float theHeadBobY)
+{
+	(void)theHeadSwayX;
+	(void)theHeadBobY;
+
+	if (!g || !mBoard || !IsInPlay() || mDead || mSquished)
+		return;
+	if (!mBoard->IsPlantLevelingActive() || !mBoard->ShouldShowCombatStats())
+		return;
+	if (mPlantLevel < 2 || !Sexy::FONT_PICO129)
+		return;
+
+	const int aTileW = (mSeedType == SeedType::SEED_PUMPKINSHELL) ? 80 : mWidth;
+	const int aPillW = 24;
+	const int aPillH = 11;
+	const bool aPumpkinWithInner = (mSeedType == SeedType::SEED_PUMPKINSHELL && mBoard &&
+		mBoard->GetTopPlantAt(mPlantCol, mRow, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION) != nullptr);
+	const int aPillX = aPumpkinWithInner ? 4 : std::max(0, aTileW - aPillW - 4);
+	const int aPillY = 58;
+
+	const Color aFill = LevelingSystem::GetLevelBadgeColor(mPlantLevel, false);
+	Color aBorder = LevelingSystem::GetLevelBadgeBorderColor(mPlantLevel, false);
+	if (mLevelUpFlashCounter > 0)
+	{
+		const int aBoost = std::min(60, mLevelUpFlashCounter * 2);
+		aBorder = Color(
+			std::min(255, aBorder.mRed + aBoost),
+			std::min(255, aBorder.mGreen + aBoost),
+			std::min(255, aBorder.mBlue + aBoost),
+			255);
+	}
+	const Color aFillBottom(
+		std::max(0, aFill.mRed - 28),
+		std::max(0, aFill.mGreen - 28),
+		std::max(0, aFill.mBlue - 28),
+		aFill.mAlpha);
+
+	GraphicsStateGuard aStateGuard(*g);
+	LevelingVfx::DrawRoundedPanel(g, aPillX, aPillY, aPillW, aPillH, 3, aFill, aFillBottom, aBorder, Color(255, 255, 255, 42));
+	const std::string aLabel = std::format("L{}", mPlantLevel);
+	PvzpDrawString(
+		g,
+		aLabel,
+		aPillX + aPillW / 2,
+		aPillY + Sexy::FONT_PICO129->GetAscent(),
+		Sexy::FONT_PICO129,
+		Color(255, 250, 232, 255),
+		DrawStringJustification::DS_ALIGN_CENTER);
+
+	if (mXpBarTimer > 0 && mPlantLevel < LevelingSystem::MAX_ENTITY_LEVEL)
+	{
+		int aCurXp = 0;
+		int aNeedXp = 0;
+		LevelingSystem::GetPlantXpProgress(mPlantXp, aCurXp, aNeedXp);
+		if (aNeedXp > 0)
+		{
+			const float aRatio = std::clamp(static_cast<float>(aCurXp) / static_cast<float>(aNeedXp), 0.0f, 1.0f);
+			const int aAlpha = std::min(255, mXpBarTimer * 4);
+			const int aBarW = 28;
+			const int aBarH = 3;
+			const int aBarX = aPillX - 2;
+			const int aBarY = aPillY + aPillH + 1;
+			g->SetColor(Color(16, 20, 28, (aAlpha * 210) / 255));
+			g->FillRect(aBarX, aBarY, aBarW, aBarH);
+			const int aFillW = static_cast<int>(std::lround(static_cast<float>(aBarW - 2) * aRatio));
+			if (aFillW > 0)
+			{
+				g->SetColor(Color(aBorder.mRed, aBorder.mGreen, aBorder.mBlue, aAlpha));
+				g->FillRect(aBarX + 1, aBarY + 1, aFillW, aBarH - 2);
+			}
 		}
 	}
 }

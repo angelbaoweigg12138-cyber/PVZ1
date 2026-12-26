@@ -782,11 +782,30 @@ jobs:
     - name: Create unsigned IPA
       run: |
         APP_PATH=$(find build-ios -name "pvz-portable.app" -path "*Release*" | head -1)
+        test -n "$APP_PATH"
         mkdir -p dist/Payload
         cp -R "$APP_PATH" dist/Payload/
+        if [ ! -d "dist/Payload/pvz-portable.app/assets/fusions" ]; then
+          mkdir -p dist/Payload/pvz-portable.app/assets
+          cp -R assets/fusions dist/Payload/pvz-portable.app/assets/fusions
+        fi
+        for f in \
+          v2_sprite_ice_fume.png \
+          v2_sprite_ice_gloom.png \
+          v2_sprite_butter_gloom.png \
+          v2_sprite_cab_kernel.png \
+          v2_sprite_trifrost_pult.png \
+          v2_sprite_sun_pumpkin.png \
+          v2_sprite_super_pult.png \
+          parts/sun_pumpkin/back.png \
+          parts/super_pult/body.png \
+          parts/proj_super_mother.png; do
+          test -f "dist/Payload/pvz-portable.app/assets/fusions/$f" || { echo "MISSING iOS bundle asset: $f"; exit 1; }
+        done
         cd dist
         zip -r -y pvz-portable-ios-arm64.ipa Payload/
         rm -rf Payload
+        ls -lh pvz-portable-ios-arm64.ipa
 
     - name: Upload Artifact
       uses: actions/upload-artifact@v7

@@ -166,6 +166,21 @@ public:
 	ReanimationID                   mMoweredReanimID;
 	ReanimationID                   mZombatarHeadReanimID;
 	int32_t                         mLastPortalX;
+	// v2.0 symmetrical leveling, frost/butter anti-stunlock, and archetype trait state
+	uint8_t                         mZombieLevel = 1;
+	int32_t                         mFrostBuildup = 0;
+	int32_t                         mFrostFreezeImmuneTimer = 0;
+	int32_t                         mButterStunImmuneTimer = 0;
+	int32_t                         mPostArmorLungeTimer = 0;
+	int32_t                         mPostVaultBitesLeft = 0;
+	int32_t                         mDiggerSurfaceChewTimer = 0;
+	int32_t                         mLastBiteHasteTimer = 0;
+	bool                            mArmorBreakLungeTriggered = false;
+	int32_t                         mNewspaperCcImmuneTimer = 0;
+	int32_t                         mDropSurgeTimer = 0;
+	int32_t                         mClimbHasteTimer = 0;
+	int32_t                         mChewDmgAccum = 0;
+	bool                            mJackLowHpTelegraphed = false;
 
 public:
 	Zombie();
@@ -399,6 +414,14 @@ public:
 	void                            SetupReanimForLostArm(unsigned int theDamageFlags);
 	bool                            IsSquashTarget(Plant* theExcept);
 	static bool			IsZombotany(ZombieType theZombieType);
+	void                            ApplyZombieLevel(uint8_t theLevel);
+	void                            AddFrostBuildup(int theAmount, int theFreezeCs, int theImmuneAfterCs);
+	bool                            TryApplyButterStun(int theStunCs, int theImmuneAfterCs);
+	float                           GetActiveChillSpeedFactor();
+	float                           GetTraitSpeedMultiplier();
+	bool                            HasNearbyFlagAura();
+	bool                            IsHeavyEnraged();
+	void                            DrawLevelBadge(Graphics* g, const ZombieDrawPosition& theDrawPos);
 };
 
 class ZombieDefinition

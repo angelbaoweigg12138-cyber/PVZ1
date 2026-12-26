@@ -197,17 +197,61 @@ public:
 	FoleyTypeData();
 };
 
+// M7 layered combat/draft audio cues (kept separate from FoleyType to preserve vanilla enum values)
+enum class M7AudioCue : uint8_t
+{
+	RelicDraftOpen = 0,
+	RelicPick,
+	RelicPickPact,
+	SynergyTier1,
+	SynergyTier2,
+	WarcryTier1,
+	WarcryTier2,
+	PhantomBlink,
+	PhantomReveal,
+	DemolisherDefuse,
+	DemolisherDetonate
+};
+
+constexpr int M7_AUDIO_CUE_COUNT = 11;
+
+// M8 layered combat/progression audio cues (kept separate from M7AudioCue and FoleyType to preserve existing enum contracts)
+enum class M8AudioCue : uint8_t
+{
+	ApexAwakenFrostfire = 0, // Tier-3 ApexOmniPea / ApexEternalGlacierSpike awakening
+	ApexAwakenCosmic,        // Tier-3 ApexAstralMelon / ApexImmortalAegis awakening
+	ApexAwakenAbyssal,       // Tier-3 ApexAbyssalGloom / ApexDevourerSovereign awakening
+	RelicDuoResonance,       // Dual-Relic Duo unlocked/resonated
+	SpecBranchToggle,        // [Z] Lv.3 Plant Spec Branch toggle
+	BossPhaseBreak,          // 4-Phase Raid Boss phase threshold break & EXPOSED shatter
+	BossRaidEnrage,          // 4-Phase Raid Boss Phase 4 / enrage roar
+	GardenResonanceWave,     // Zen Garden Resonance kickoff / Garden Defense wave horn
+	BossSlamTelegraph,       // M9 Boss slam windup: low ominous rising tension rumble + warning ping
+	BossSlamImpact,          // M9 Boss slam hit: heavy sub-impact crunch + debris tail
+	BossExposedBreak,        // M9 Boss EXPOSED window break: crisp crystalline shatter + high reward chime
+	BossEnragePulse          // M9 Boss enrage pulse: urgent pulsing brass/alarm horn dissonance
+};
+constexpr int M8_AUDIO_CUE_COUNT = 12;
+
 class PvzpFoley
 {
 public:
 	FoleyTypeData	    mFoleyTypeData[MAX_FOLEY_TYPES];
+	uint32_t            mLastM7CueTime[M7_AUDIO_CUE_COUNT];
+	bool                mM7CuePlayed[M7_AUDIO_CUE_COUNT];
+	uint32_t            mLastM8CueTick[M8_AUDIO_CUE_COUNT]{};
+	bool                mM8CuePlayed[M8_AUDIO_CUE_COUNT]{};
 
 public:
+	PvzpFoley();
+	void                Reset();
 	void                PlayFoley(FoleyType theFoleyType);
 	void                StopFoley(FoleyType theFoleyType);
 	bool                IsFoleyPlaying(FoleyType theFoleyType);
 	void                GamePause(bool theEnteringPause);
 	void                PlayFoleyPitch(FoleyType theFoleyType, float thePitch);
+	void                PlayM7Cue(M7AudioCue theCue);
+	void                PlayM8Cue(M8AudioCue theCue);
 	void                CancelPausedFoley();
 	void     ApplyMusicVolume(FoleyInstance* theFoleyInstance);
 	void                RehookupSoundWithMusicVolume();

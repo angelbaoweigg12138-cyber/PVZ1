@@ -26,6 +26,7 @@ constexpr const int MAX_POTTED_PLANTS = 200;
 constexpr const int PURCHASE_COUNT_OFFSET = 1000;
 constexpr const int ZOMBATAR_RECORD_SIZE = 0x48;
 constexpr const int MAX_ZOMBATAR_HEADS = 100;
+constexpr const int MAX_PLANT_MASTERY_XP = 999999;
 
 #include <cstdint>
 #include <ctime>
@@ -106,6 +107,17 @@ public:
 	std::vector<uint8_t> mZombatarData;                     // raw 0x48 * count
 	// mini-game completion flags (20 bytes in the save after the Zombatar records) are derived from mChallengeRecords at save time; no runtime field
 	uint8_t             mZombatarCreatedBefore;             // created at least one Zombatar (0/1)
+	bool                mLevelSystemEnabled;                // persisted in user{mId}_ext.v4 (default true)
+	int                 mPlantMasteryXp[NUM_SEED_TYPES];    // persisted in user{mId}_ext.v4 (default 0)
+	bool                mShowCombatStats;                   // persisted in user{mId}_ext.v4 (default true)
+	bool                mAutoCollectSun;                    // persisted in user{mId}_ext.v4 (default true)
+	bool                mZenResonanceEnabled = false;       // M8 opt-in Zen Resonance toggle (default off; UEXT_FIELD_GARDEN_META = 5)
+	uint8_t             mGardenDefenseBestTier = 0;         // M8 highest cleared Garden Defense tier (0 = none, 1..3)
+	uint16_t            mGardenDefenseTrophyMask = 0;       // M8 bits 0..4 = 5 trophies; bits 8..13 = 6 Tier-3 Apex Zen Specimens
+	uint32_t            mGardenDefenseTotalClears = 0;      // M8 lifetime Garden Defense clears
+	uint32_t            mGardenDefenseDailyCount = 0;       // M8 full-reward clears on mGardenDefenseLastDayStamp
+	int32_t             mGardenDefenseLastDayStamp = 0;     // M8 YYYYMMDD via GetLocalTime() (.dmo safe)
+	uint32_t            mGardenDefenseBestScore = 0;        // M8 highest Garden Defense score
 
 public:
 	PlayerInfo();
@@ -117,6 +129,11 @@ public:
 	void                DeleteUserFiles();
 	void                LoadDetails();
 	void                SaveDetails();
+	void                LoadExtDetails();
+	void                SaveExtDetails();
+	int                 GetPlantMasteryXp(SeedType theSeedType) const;
+	int                 GetPlantMasteryStars(SeedType theSeedType) const;
+	void                AddPlantMasteryXp(SeedType theSeedType, int theDeltaXp);
 	inline int          GetLevel() const { return mLevel; }
 	inline void         SetLevel(int theLevel) { mLevel = theLevel; }
 	void     ResetChallengeRecord(GameMode theGameMode);

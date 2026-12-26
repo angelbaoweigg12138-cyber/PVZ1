@@ -744,7 +744,32 @@ void Coin::Update()
 	}
 	else if (!mIsBeingCollected)
 	{
-		UpdateFall();
+		const bool aAutoCollectable = IsSun() ||
+			(IsMoney() &&
+				mCoinMotion != CoinMotion::COIN_MOTION_FROM_PRESENT &&
+				mApp != nullptr &&
+				mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN &&
+				mApp->mGameMode != GameMode::GAMEMODE_TREE_OF_WISDOM);
+		if (aAutoCollectable &&
+			!mDead &&
+			mCoinAge >= 50 &&
+			mBoard != nullptr &&
+			mApp != nullptr &&
+			mApp->mPlayerInfo != nullptr &&
+			mApp->mPlayerInfo->mAutoCollectSun &&
+			!mApp->mPlayingDemoBuffer &&
+			mApp->mGameScene == GameScenes::SCENE_PLAYING &&
+			!mBoard->mPaused &&
+			mBoard->mBoardFadeOutCounter == -1)
+		{
+			// Wait 0.50s (50 ticks at 100Hz) so spawned/falling sun or battle coins appear before arcing to the bank; disabled during demo playback.
+			PlayCollectSound();
+			Collect();
+		}
+		else
+		{
+			UpdateFall();
+		}
 	}
 	else
 	{

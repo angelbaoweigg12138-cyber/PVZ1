@@ -35,6 +35,7 @@
 #include "SeedChooserScreen.h"
 #include "../../GameConstants.h"
 #include "../System/PlayerInfo.h"
+#include "../System/LevelingSystem.h"
 #include "misc/Debug.h"
 #include "widget/Dialog.h"
 #include "misc/MTRand.h"
@@ -85,7 +86,7 @@ SeedChooserScreen::SeedChooserScreen()
 	mRandomButton->SetFont(Sexy::FONT_BRIANNETOD12);
 	mRandomButton->SetLabelColor(Color(255, 240, 0));
 	mRandomButton->SetLabelHiliteColor(Color(200, 200, 255));
-	mRandomButton->Resize(332, 546, 100, 30);
+	mRandomButton->Resize(332, 532, 100, 26);
 	if (!mApp->mCheatKeys)
 	{
 		mRandomButton->mBtnNoDraw = true;
@@ -114,6 +115,18 @@ SeedChooserScreen::SeedChooserScreen()
 		mViewLawnButton->mBtnNoDraw = true;
 		mViewLawnButton->mDisabled = true;
 	}
+
+	mRepickLastButton = std::make_unique<GameButton>(SeedChooserScreen::SeedChooserScreen_RepickLast);
+	mRepickLastButton->SetLabel(LevelingSystem::IsChineseLocaleActive() ? "上次阵容" : "LAST PICK");
+	mRepickLastButton->mButtonImage = aBtnImage;
+	mRepickLastButton->mOverImage = aOverImage;
+	mRepickLastButton->mDownImage = nullptr;
+	mRepickLastButton->SetFont(Sexy::FONT_BRIANNETOD12);
+	mRepickLastButton->SetLabelColor(aBtnColor);
+	mRepickLastButton->SetLabelHiliteColor(aBtnColor);
+	mRepickLastButton->Resize(334, 561, aImageWidth, aImageHeight);
+	mRepickLastButton->mParentWidget = this;
+	mRepickLastButton->mTextOffsetY = 1;
 
 	mAlmanacButton = std::make_unique<GameButton>(SeedChooserScreen::SeedChooserScreen_Almanac);
 	mAlmanacButton->SetLabel("[ALMANAC_BUTTON]");
@@ -180,6 +193,25 @@ SeedChooserScreen::SeedChooserScreen()
 	}
 	if (mBoard->mCutScene->IsSurvivalRepick())
 	{
+		if (mBoard->mSeedBank->mNumPackets > 0)
+		{
+			const int aPrevCount = std::min(mBoard->mSeedBank->mNumPackets, LawnApp::MAX_LAST_CHOSEN_SEEDS);
+			int aSaved = 0;
+			for (int anIdx = 0; anIdx < aPrevCount; anIdx++)
+			{
+				const SeedPacket& aPrevPacket = mBoard->mSeedBank->mSeedPackets[anIdx];
+				if (aPrevPacket.mPacketType >= SEED_PEASHOOTER && aPrevPacket.mPacketType < NUM_SEEDS_IN_CHOOSER)
+				{
+					mApp->mLastChosenSeeds[aSaved] = aPrevPacket.mPacketType;
+					mApp->mLastChosenImitaterTypes[aSaved] = aPrevPacket.mImitaterType;
+					aSaved++;
+				}
+			}
+			if (aSaved > 0)
+			{
+				mApp->mLastChosenSeedCount = aSaved;
+			}
+		}
 		for (int anIdx = 0; anIdx < mBoard->mSeedBank->mNumPackets; anIdx++)
 		{
 			SeedPacket* aSeedPacket = &mBoard->mSeedBank->mSeedPackets[anIdx];
@@ -203,6 +235,7 @@ SeedChooserScreen::SeedChooserScreen()
 	if (mApp->IsAdventureMode() && !mApp->IsFirstTimeAdventureMode())
 		CrazyDavePickSeeds();
 	UpdateImitaterButton();
+	UpdateRepickLastButton();
 }
 
 int SeedChooserScreen::PickFromWeightedArrayUsingSpecialRandSeed(PvzpWeightedArray* theArray, int theCount, MTRand& theLevelRNG)
@@ -422,6 +455,7 @@ void SeedChooserScreen::Draw(Graphics* g)
 	mStartButton->Draw(g);
 	mRandomButton->Draw(g);
 	mViewLawnButton->Draw(g);
+	mRepickLastButton->Draw(g);
 	mAlmanacButton->Draw(g);
 	mStoreButton->Draw(g);
 	Graphics aBoardFrameG = Graphics(*g);
@@ -504,7 +538,7 @@ void SeedChooserScreen::UpdateCursor()
 	}
 
 	if (mMouseVisible && mChooseState != CHOOSE_VIEW_LAWN && ((aMouseSeedType != SEED_NONE && !SeedNotAllowedToPick(aMouseSeedType)) ||
-		mRandomButton->IsMouseOver() || mViewLawnButton->IsMouseOver() || mAlmanacButton->IsMouseOver() || mImitaterButton->IsMouseOver() ||
+		mRandomButton->IsMouseOver() || mViewLawnButton->IsMouseOver() || mRepickLastButton->IsMouseOver() || mAlmanacButton->IsMouseOver() || mImitaterButton->IsMouseOver() ||
 		mStoreButton->IsMouseOver() || mMenuButton->IsMouseOver() || mStartButton->IsMouseOver()))
 		mApp->SetCursor(CURSOR_HAND);
 	else
@@ -544,6 +578,7 @@ void SeedChooserScreen::Update()
 	mStartButton->Update();
 	mRandomButton->Update();
 	mViewLawnButton->Update();
+	mRepickLastButton->Update();
 	mAlmanacButton->Update();
 	mImitaterButton->Update();
 	mStoreButton->Update();
@@ -720,6 +755,115 @@ void SeedChooserScreen::PickRandomSeeds()
 	CloseSeedChooser();
 }
 
+void SeedChooserScreen::UpdateRepickLastButton()
+{
+	const bool aHasSaved = (mApp != nullptr && mApp->mLastChosenSeedCount > 0);
+	mRepickLastButton->SetDisabled(!aHasSaved);
+	if (aHasSaved)
+	{
+		mRepickLastButton->SetLabelColor(Color(42, 42, 90));
+		mRepickLastButton->SetLabelHiliteColor(Color(42, 42, 90));
+	}
+	else
+	{
+		mRepickLastButton->SetLabelColor(Color(128, 128, 128));
+		mRepickLastButton->SetLabelHiliteColor(Color(128, 128, 128));
+	}
+}
+
+void SeedChooserScreen::PickLastSeeds()
+{
+	if (mApp == nullptr || mApp->mLastChosenSeedCount <= 0)
+		return;
+
+	for (SeedType aSeed = SEED_PEASHOOTER; aSeed < NUM_SEEDS_IN_CHOOSER; aSeed = (SeedType)(aSeed + 1))
+	{
+		LandFlyingSeed(mChosenSeeds[aSeed]);
+	}
+
+	// Return all unlocked (non-Crazy-Dave) seeds currently in the bank back to the chooser first.
+	int aKeptCount = 0;
+	for (int anIdx = 0; anIdx < mBoard->mSeedBank->mNumPackets; anIdx++)
+	{
+		SeedType aInBank = FindSeedInBank(anIdx);
+		if (aInBank == SEED_NONE)
+			continue;
+		ChosenSeed& aChosen = mChosenSeeds[aInBank];
+		if (aChosen.mCrazyDavePicked)
+		{
+			aChosen.mSeedIndexInBank = aKeptCount;
+			GetSeedPositionInBank(aKeptCount, aChosen.mX, aChosen.mY);
+			aChosen.mStartX = aChosen.mX;
+			aChosen.mStartY = aChosen.mY;
+			aChosen.mEndX = aChosen.mX;
+			aChosen.mEndY = aChosen.mY;
+			aKeptCount++;
+		}
+		else
+		{
+			GetSeedPositionInChooser(aInBank, aChosen.mX, aChosen.mY);
+			aChosen.mStartX = aChosen.mX;
+			aChosen.mStartY = aChosen.mY;
+			aChosen.mEndX = aChosen.mX;
+			aChosen.mEndY = aChosen.mY;
+			aChosen.mSeedIndexInBank = 0;
+			if (aInBank == SEED_IMITATER)
+			{
+				aChosen.mSeedState = SEED_PACKET_HIDDEN;
+				aChosen.mImitaterType = SEED_NONE;
+			}
+			else
+			{
+				aChosen.mSeedState = SEED_IN_CHOOSER;
+			}
+		}
+	}
+	mSeedsInBank = aKeptCount;
+	mSeedsInFlight = 0;
+	UpdateImitaterButton();
+
+	// Re-pick the saved lineup in exact order, flying eligible seeds into the bank.
+	int aPickedAny = 0;
+	const int aSavedCount = std::min(mApp->mLastChosenSeedCount, LawnApp::MAX_LAST_CHOSEN_SEEDS);
+	for (int i = 0; i < aSavedCount && mSeedsInBank < mBoard->mSeedBank->mNumPackets; i++)
+	{
+		const SeedType aSeedType = mApp->mLastChosenSeeds[i];
+		if (aSeedType < SEED_PEASHOOTER || aSeedType >= NUM_SEEDS_IN_CHOOSER)
+			continue;
+		if (!mApp->HasSeedType(aSeedType) || SeedNotAllowedToPick(aSeedType) || SeedNotAllowedDuringTrial(aSeedType))
+			continue;
+
+		ChosenSeed& aChosen = mChosenSeeds[aSeedType];
+		if (aSeedType == SEED_IMITATER)
+		{
+			const SeedType aImitType = mApp->mLastChosenImitaterTypes[i];
+			if (aChosen.mSeedState != SEED_PACKET_HIDDEN ||
+				aImitType < SEED_PEASHOOTER || aImitType >= NUM_SEEDS_IN_CHOOSER || aImitType == SEED_IMITATER ||
+				!mApp->HasSeedType(aImitType) || SeedNotAllowedToPick(aImitType) || SeedNotAllowedDuringTrial(aImitType))
+			{
+				continue;
+			}
+			aChosen.mImitaterType = aImitType;
+			aChosen.mX = mImitaterButton->mX;
+			aChosen.mY = mImitaterButton->mY;
+			ClickedSeedInChooser(aChosen);
+			UpdateImitaterButton();
+			aPickedAny++;
+		}
+		else if (aChosen.mSeedState == SEED_IN_CHOOSER)
+		{
+			ClickedSeedInChooser(aChosen);
+			aPickedAny++;
+		}
+	}
+
+	EnableStartButton(mSeedsInBank == mBoard->mSeedBank->mNumPackets);
+	if (aPickedAny == 0)
+	{
+		mApp->PlaySample(Sexy::SOUND_BUZZER);
+	}
+}
+
 void SeedChooserScreen::ButtonDepress(int theId)
 {
 	if (mSeedsInFlight > 0 || mChooseState == CHOOSE_VIEW_LAWN || !mMouseVisible)
@@ -754,6 +898,10 @@ void SeedChooserScreen::ButtonDepress(int theId)
 		mMenuButton->mIsDown = false;
 		UpdateCursor();
 		mApp->DoNewOptions(false);
+	}
+	else if (theId == SeedChooserScreen::SeedChooserScreen_RepickLast)
+	{
+		PickLastSeeds();
 	}
 	else if (mApp->GetSeedsAvailable() >= mBoard->mSeedBank->mNumPackets)
 	{
@@ -866,6 +1014,18 @@ void SeedChooserScreen::ShowToolTip()
 			mToolTip->SetWarningText("");
 			mToolTip->mX = (SEED_PACKET_WIDTH - mToolTip->mWidth) / 2 + mImitaterButton->mX;
 			mToolTip->mY = mImitaterButton->mY - mToolTip->mHeight;
+			mToolTip->mVisible = true;
+		}
+		else if (mRepickLastButton->IsMouseOver() && mMouseVisible)
+		{
+			const bool aZh = LevelingSystem::IsChineseLocaleActive();
+			mToolTip->SetTitle(aZh ? "一键重选上次阵容" : "Re-pick Last Lineup");
+			mToolTip->SetLabel(aZh
+				? (mApp->mLastChosenSeedCount > 0 ? "自动填入上一局选择的全部植物卡片" : "完成一局选卡后即可一键复用上次阵容")
+				: (mApp->mLastChosenSeedCount > 0 ? "Fill the seed bank with your previous lineup" : "Start one round first to save your lineup"));
+			mToolTip->SetWarningText("");
+			mToolTip->mX = std::clamp(mRepickLastButton->mX + (mRepickLastButton->mWidth - mToolTip->mWidth) / 2, 0, BOARD_WIDTH - mToolTip->mWidth);
+			mToolTip->mY = mRepickLastButton->mY - mToolTip->mHeight - 4;
 			mToolTip->mVisible = true;
 		}
 		else
@@ -1000,6 +1160,17 @@ void SeedChooserScreen::MouseDown(int x, int y, int theClickCount)
 		mApp->PlaySample(Sexy::SOUND_TAP);
 		ButtonDepress(SeedChooserScreen::SeedChooserScreen_ViewLawn);
 	}
+	else if (mRepickLastButton->IsMouseOver())
+	{
+		if (!mRepickLastButton->mDisabled)
+		{
+			ButtonDepress(SeedChooserScreen::SeedChooserScreen_RepickLast);
+		}
+		else
+		{
+			mApp->PlaySample(Sexy::SOUND_BUZZER);
+		}
+	}
 	else if (mMenuButton->IsMouseOver())
 	{
 		mApp->PlaySample(Sexy::SOUND_GRAVEBUTTON);
@@ -1089,12 +1260,19 @@ bool SeedChooserScreen::PickedPlantType(SeedType theSeedType)
 void SeedChooserScreen::CloseSeedChooser()
 {
 	DBG_ASSERT(mBoard->mSeedBank->mNumPackets == mBoard->GetNumSeedsInBank());
+	int aSavedCount = 0;
 	for (int anIndex = 0; anIndex < mBoard->mSeedBank->mNumPackets; anIndex++)
 	{
 		SeedType aSeedType = FindSeedInBank(anIndex);
 		ChosenSeed& aChosenSeed = mChosenSeeds[aSeedType];
 		SeedPacket& aSeedPacket = mBoard->mSeedBank->mSeedPackets[anIndex];
 		aSeedPacket.SetPacketType(aSeedType, aChosenSeed.mImitaterType);
+		if (aSavedCount < LawnApp::MAX_LAST_CHOSEN_SEEDS && aSeedType >= SEED_PEASHOOTER && aSeedType < NUM_SEEDS_IN_CHOOSER)
+		{
+			mApp->mLastChosenSeeds[aSavedCount] = aSeedType;
+			mApp->mLastChosenImitaterTypes[aSavedCount] = aChosenSeed.mImitaterType;
+			aSavedCount++;
+		}
 		if (aChosenSeed.mRefreshing)
 		{
 			aSeedPacket.mRefreshCounter = aChosenSeed.mRefreshCounter;
@@ -1102,6 +1280,10 @@ void SeedChooserScreen::CloseSeedChooser()
 			aSeedPacket.mRefreshing = true;
 			aSeedPacket.mActive = false;
 		}
+	}
+	if (aSavedCount > 0)
+	{
+		mApp->mLastChosenSeedCount = aSavedCount;
 	}
 	mBoard->mCutScene->EndSeedChooser();
 }
@@ -1142,4 +1324,5 @@ void SeedChooserScreen::UpdateAfterPurchase()
 	}
 	EnableStartButton(mSeedsInBank == mBoard->mSeedBank->mNumPackets);
 	UpdateImitaterButton();
+	UpdateRepickLastButton();
 }

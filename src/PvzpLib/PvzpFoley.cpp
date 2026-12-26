@@ -19,9 +19,11 @@
  * along with PvZ-Portable. If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <algorithm>
 #include "PvzpFoley.h"
 #include "PvzpDebug.h"
 #include "PvzpCommon.h"
+#include "../LawnApp.h"
 #include "../Resources.h"
 #include "sound/SoundInstance.h"
 #include "sound/SoundManager.h"
@@ -136,6 +138,162 @@ constinit const FoleyParams gLawnFoleyParamArray[FoleyType::NUM_FOLEY] = {
 	{ .mFoleyType = FoleyType::FOLEY_CRAZY_DAVE_SCREAM_2, .mPitchRange = 0.0f, .mSfxID = { &Sexy::SOUND_CRAZYDAVESCREAM2}, .mFoleyFlags = 0U }
 };
 
+namespace
+{
+struct M7CueLayer
+{
+	FoleyType mFoleyType;
+	float mPitch;
+};
+
+struct M7CueDefinition
+{
+	uint32_t mDebounceTicks;
+	int mLayerCount;
+	M7CueLayer mLayers[3];
+};
+
+constexpr M7CueDefinition kM7CueDefinitions[M7_AUDIO_CUE_COUNT] = {
+	// RelicDraftOpen: crystalline fanfare
+	{ 20U, 2, { { FoleyType::FOLEY_CHIME, 6.0f }, { FoleyType::FOLEY_SNOW_PEA_SPARKLES, 4.0f }, { FoleyType::FOLEY_SUN, 0.0f } } },
+	// RelicPick: crisp ascending confirm
+	{ 15U, 2, { { FoleyType::FOLEY_PRIZE, 4.0f }, { FoleyType::FOLEY_CHIME, 9.0f }, { FoleyType::FOLEY_SUN, 0.0f } } },
+	// RelicPickPact: ominous dark pact rumble
+	{ 20U, 2, { { FoleyType::FOLEY_THUNDER, -6.0f }, { FoleyType::FOLEY_REVERSE_EXPLOSION, -4.0f }, { FoleyType::FOLEY_SUN, 0.0f } } },
+	// SynergyTier1: warm resonance chord
+	{ 18U, 2, { { FoleyType::FOLEY_CHIME, 3.0f }, { FoleyType::FOLEY_PLANTGROW, 5.0f }, { FoleyType::FOLEY_SUN, 0.0f } } },
+	// SynergyTier2: radiant 4pc crescendo
+	{ 25U, 3, { { FoleyType::FOLEY_PRIZE, 6.0f }, { FoleyType::FOLEY_CHIME, 12.0f }, { FoleyType::FOLEY_SNOW_PEA_SPARKLES, 6.0f } } },
+	// WarcryTier1: crisp fusion burst
+	{ 12U, 2, { { FoleyType::FOLEY_PLANTGROW, 3.0f }, { FoleyType::FOLEY_IGNITE, 4.0f }, { FoleyType::FOLEY_SUN, 0.0f } } },
+	// WarcryTier2: epic Ultimate entrance
+	{ 22U, 3, { { FoleyType::FOLEY_THUNDER, -3.0f }, { FoleyType::FOLEY_PRIZE, 7.0f }, { FoleyType::FOLEY_FIREPEA, 2.0f } } },
+	// PhantomBlink: eerie phase-shift whoosh
+	{ 14U, 2, { { FoleyType::FOLEY_SHOOP, 7.0f }, { FoleyType::FOLEY_SNOW_PEA_SPARKLES, 9.0f }, { FoleyType::FOLEY_SUN, 0.0f } } },
+	// PhantomReveal: sharp stealth-shatter crack
+	{ 14U, 2, { { FoleyType::FOLEY_FROZEN, 6.0f }, { FoleyType::FOLEY_VASE_BREAKING, 5.0f }, { FoleyType::FOLEY_SUN, 0.0f } } },
+	// DemolisherDefuse: crisp frost disarm chime
+	{ 16U, 2, { { FoleyType::FOLEY_FROZEN, 3.0f }, { FoleyType::FOLEY_CHIME, 8.0f }, { FoleyType::FOLEY_SUN, 0.0f } } },
+	// DemolisherDetonate: heavy bass-shifted core blast
+	{ 22U, 2, { { FoleyType::FOLEY_EXPLOSION, -5.0f }, { FoleyType::FOLEY_THUNDER, -4.0f }, { FoleyType::FOLEY_SUN, 0.0f } } },
+};
+
+static_assert(static_cast<int>(M7AudioCue::DemolisherDetonate) + 1 == M7_AUDIO_CUE_COUNT);
+
+struct M8CueLayer
+{
+	FoleyType mFoleyType;
+	float mPitch;
+	float mGain;
+};
+
+struct M8CueDefinition
+{
+	uint32_t mDebounceTicks;
+	int mLayerCount;
+	M8CueLayer mLayers[3];
+};
+
+// Every layer within a single cue uses a distinct single-variation FoleyType (flags == 0U)
+// so intra-cue debounce never suppresses a layer and PlayM8Cue emits zero gameplay RNG.
+// Per-layer gains prevent SDL3_mixer clipping when stacked layers fire alongside combat foley.
+constexpr M8CueDefinition kM8CueDefinitions[M8_AUDIO_CUE_COUNT] = {
+	// ApexAwakenFrostfire: icy chime + hydraulic surge + thermal ignite
+	{ 28U, 3, { { FoleyType::FOLEY_FROZEN, 5.0f, 1.0f }, { FoleyType::FOLEY_HYDRAULIC, -3.0f, 1.0f }, { FoleyType::FOLEY_JALAPENO_IGNITE, 2.0f, 1.0f } } },
+	// ApexAwakenCosmic: radiant diamond chord + high chime + deep portal bass surge
+	{ 28U, 3, { { FoleyType::FOLEY_ART_CHALLENGE, 7.0f, 1.0f }, { FoleyType::FOLEY_PRIZE, 10.0f, 1.0f }, { FoleyType::FOLEY_PORTAL, -5.0f, 1.0f } } },
+	// ApexAwakenAbyssal: dark gargantuar roar + crushing bite + sub-bass thunder
+	{ 28U, 3, { { FoleyType::FOLEY_GARGANTUDEATH, -7.0f, 1.0f }, { FoleyType::FOLEY_BIGCHOMP, -5.0f, 1.0f }, { FoleyType::FOLEY_THUNDER, -8.0f, 1.0f } } },
+	// RelicDuoResonance: crystal double-chime + airy harmonic tail
+	{ 24U, 3, { { FoleyType::FOLEY_ART_CHALLENGE, 4.0f, 1.0f }, { FoleyType::FOLEY_CHIME, 11.0f, 1.0f }, { FoleyType::FOLEY_WAKEUP, 6.0f, 1.0f } } },
+	// SpecBranchToggle: crisp tap click + subtle botanical shift
+	{ 8U, 2, { { FoleyType::FOLEY_DROP, 6.0f, 1.0f }, { FoleyType::FOLEY_FLOOP, 4.0f, 1.0f }, { FoleyType::FOLEY_SUN, 0.0f, 0.0f } } },
+	// BossPhaseBreak: armor shatter + heavy blast + sharp warning siren
+	{ 26U, 3, { { FoleyType::FOLEY_CERAMIC, -2.0f, 1.0f }, { FoleyType::FOLEY_EXPLOSION, -2.0f, 1.0f }, { FoleyType::FOLEY_BLEEP, 7.0f, 1.0f } } },
+	// BossRaidEnrage: boss roar + boulder impact + deep ground thump
+	{ 35U, 3, { { FoleyType::FOLEY_GARGANTUDEATH, -4.0f, 1.0f }, { FoleyType::FOLEY_BOSS_BOULDER_ATTACK, -4.0f, 1.0f }, { FoleyType::FOLEY_THUMP, -5.0f, 1.0f } } },
+	// GardenResonanceWave: warm zen chime + botanical flourish + resonant wave horn
+	{ 30U, 3, { { FoleyType::FOLEY_ART_CHALLENGE, -2.0f, 1.0f }, { FoleyType::FOLEY_FERTILIZER, 1.0f, 1.0f }, { FoleyType::FOLEY_PORTAL, 3.0f, 1.0f } } },
+	// BossSlamTelegraph (M9): low ominous rumble + rising vacuum tension swell + warning ping
+	{ 28U, 3, { { FoleyType::FOLEY_GRAVESTONE_RUMBLE, -5.0f, 0.78f }, { FoleyType::FOLEY_REVERSE_EXPLOSION, -2.0f, 0.58f }, { FoleyType::FOLEY_BLEEP, 3.5f, 0.42f } } },
+	// BossSlamImpact (M9): heavy sub-impact punch + resonant crunch + earthen debris tail
+	{ 22U, 3, { { FoleyType::FOLEY_THUMP, -6.0f, 0.85f }, { FoleyType::FOLEY_BOWLINGIMPACT, -4.5f, 0.62f }, { FoleyType::FOLEY_DIRT_RISE, -3.5f, 0.52f } } },
+	// BossExposedBreak (M9): brittle crystalline shatter + diamond reward chime + high sparkle tail
+	{ 24U, 3, { { FoleyType::FOLEY_VASE_BREAKING, 2.5f, 0.68f }, { FoleyType::FOLEY_ART_CHALLENGE, 5.0f, 0.72f }, { FoleyType::FOLEY_SNOW_PEA_SPARKLES, 8.0f, 0.48f } } },
+	// BossEnragePulse (M9): pulsing metallic alarm warble + deep horn drone + flat brass alert dissonance
+	{ 38U, 3, { { FoleyType::FOLEY_MAGNETSHROOM, -4.5f, 0.60f }, { FoleyType::FOLEY_PORTAL, -7.0f, 0.62f }, { FoleyType::FOLEY_WAKEUP, -0.5f, 0.55f } } },
+};
+
+static_assert(static_cast<int>(M8AudioCue::GardenResonanceWave) == 7);
+static_assert(static_cast<int>(M8AudioCue::BossEnragePulse) + 1 == M8_AUDIO_CUE_COUNT);
+
+void PlayFoleyPitchWithGain(PvzpFoley* theSoundSystem, FoleyType theFoleyType, float thePitch, float theGain)
+{
+	const float aGain = std::clamp(theGain, 0.0f, 1.0f);
+	if (aGain <= 0.0f)
+		return;
+
+	const FoleyParams* aFoleyParams = LookupFoley(theFoleyType);
+	SoundSystemReleaseFinishedInstances(theSoundSystem);
+	if (SoundSystemHasFoleyPlayedTooRecently(theSoundSystem, theFoleyType) && !TestBit(aFoleyParams->mFoleyFlags, FoleyFlags::FOLEYFLAGS_LOOP))
+		return;  // non-looping sounds may not overlap
+
+	if (TestBit(aFoleyParams->mFoleyFlags, FoleyFlags::FOLEYFLAGS_ONE_AT_A_TIME))
+	{
+		FoleyInstance* aFoleyInstance = SoundSystemFindInstance(theSoundSystem, theFoleyType);
+		if (aFoleyInstance != nullptr)
+		{
+			aFoleyInstance->mRefCount++;
+			aFoleyInstance->mStartTime = gSexyAppBase->mUpdateCount;
+			return;
+		}
+	}
+	FoleyInstance* aFoleyInstance = SoundSystemGetFreeInstanceIndex(theSoundSystem, theFoleyType);
+	if (aFoleyInstance == nullptr)  // all instances are in use
+		return;
+
+	int aVariations = 0;
+	int aVariationsArray[10];
+	FoleyTypeData* aFoleyData = &theSoundSystem->mFoleyTypeData[theFoleyType];
+	for (int i = 0; i < 10; i++)
+	{
+		if (!TestBit(aFoleyParams->mFoleyFlags, FoleyFlags::FOLEYFLAGS_DONT_REPEAT) || aFoleyData->mLastVariationPlayed != i)  // exclude the last-played variation when repeats are forbidden
+		{
+			if (aFoleyParams->mSfxID[i] == nullptr)
+				break;
+			aVariationsArray[aVariations] = i;
+			aVariations++;
+		}
+	}
+	PVZP_ASSERT(aVariations > 0);
+	int aVariation = PvzpPickFromArray(aVariationsArray, aVariations);
+	aFoleyData->mLastVariationPlayed = aVariation;
+	SoundInstance* aSoundInstance = gSexyAppBase->mSoundManager->GetSoundInstance(*aFoleyParams->mSfxID[aVariation]);
+	if (aSoundInstance == nullptr)
+		return;
+
+	aFoleyInstance->mInstance = aSoundInstance;
+	aFoleyInstance->mRefCount = 1;
+	aFoleyInstance->mStartTime = gSexyAppBase->mUpdateCount;
+	aFoleyInstance->mPaused = false;
+	aFoleyData->mLastVariationPlayed = aVariation;
+	if (thePitch != 0.0f)
+		aSoundInstance->AdjustPitch(thePitch);
+	if (TestBit(aFoleyParams->mFoleyFlags, FoleyFlags::FOLEYFLAGS_USES_MUSIC_VOLUME))
+	{
+		theSoundSystem->ApplyMusicVolume(aFoleyInstance);
+		if (aGain < 1.0f)
+			aSoundInstance->SetVolume(aSoundInstance->GetVolume() * static_cast<double>(aGain));
+	}
+	else if (aGain < 1.0f)
+	{
+		aSoundInstance->SetVolume(static_cast<double>(aGain));
+	}
+	bool aIsLooping = TestBit(aFoleyParams->mFoleyFlags, FoleyFlags::FOLEYFLAGS_LOOP);
+	aSoundInstance->Play(aIsLooping, false);
+}
+} // namespace
+
 FoleyInstance::FoleyInstance()
 {
 	mInstance = nullptr;
@@ -148,6 +306,19 @@ FoleyInstance::FoleyInstance()
 FoleyTypeData::FoleyTypeData()
 {
 	mLastVariationPlayed = -1;
+}
+
+PvzpFoley::PvzpFoley()
+{
+	Reset();
+}
+
+void PvzpFoley::Reset()
+{
+	std::fill_n(mLastM7CueTime, M7_AUDIO_CUE_COUNT, 0U);
+	std::fill_n(mM7CuePlayed, M7_AUDIO_CUE_COUNT, false);
+	std::fill_n(mLastM8CueTick, M8_AUDIO_CUE_COUNT, 0U);
+	std::fill_n(mM8CuePlayed, M8_AUDIO_CUE_COUNT, false);
 }
 
 void PvzpFoleyInitialize(const FoleyParams* theFoleyParamArray, int theFoleyParamArraySize)
@@ -188,11 +359,15 @@ void SoundSystemReleaseFinishedInstances(PvzpFoley* theSoundSystem)
 
 bool SoundSystemHasFoleyPlayedTooRecently(PvzpFoley* theSoundSystem, FoleyType theFoleyType)
 {
+	const uint32_t aSpeedMult = (gLawnApp != nullptr)
+		? static_cast<uint32_t>(std::max(1, gLawnApp->GetGameSpeedMultiplier()))
+		: 1U;
+	const uint32_t aDebounceTicks = 10U * aSpeedMult;
 	FoleyTypeData* aFoleyData = &theSoundSystem->mFoleyTypeData[theFoleyType];
 	for (int i = 0; i < MAX_FOLEY_INSTANCES; i++)
 	{
 		FoleyInstance* aFoleyInstance = &aFoleyData->mFoleyInstances[i];
-		if (aFoleyInstance->mRefCount != 0 && gSexyAppBase->mUpdateCount - aFoleyInstance->mStartTime < 10U)  // an instance of this sound was played within the last 10 cs
+		if (aFoleyInstance->mRefCount != 0 && gSexyAppBase->mUpdateCount - aFoleyInstance->mStartTime < aDebounceTicks)  // ~100ms real-time debounce scaled for 1x/2x/3x speed
 			return true;
 	}
 	return false;
@@ -239,56 +414,7 @@ FoleyInstance* SoundSystemGetFreeInstanceIndex(PvzpFoley* theSoundSystem, FoleyT
 
 void PvzpFoley::PlayFoleyPitch(FoleyType theFoleyType, float thePitch)
 {
-	const FoleyParams* aFoleyParams = LookupFoley(theFoleyType);
-	SoundSystemReleaseFinishedInstances(this);
-	if (SoundSystemHasFoleyPlayedTooRecently(this, theFoleyType) && !TestBit(aFoleyParams->mFoleyFlags, FoleyFlags::FOLEYFLAGS_LOOP))
-		return;  // non-looping sounds may not overlap
-
-	if (TestBit(aFoleyParams->mFoleyFlags, FoleyFlags::FOLEYFLAGS_ONE_AT_A_TIME))
-	{
-		FoleyInstance* aFoleyInstance = SoundSystemFindInstance(this, theFoleyType);
-		if (aFoleyInstance != nullptr)
-		{
-			aFoleyInstance->mRefCount++;
-			aFoleyInstance->mStartTime = gSexyAppBase->mUpdateCount;
-			return;
-		}
-	}
-	FoleyInstance* aFoleyInstance = SoundSystemGetFreeInstanceIndex(this, theFoleyType);
-	if (aFoleyInstance == nullptr)  // all instances are in use
-		return;
-
-	int aVariations = 0;
-	int aVariationsArray[10];
-	FoleyTypeData* aFoleyData = &mFoleyTypeData[theFoleyType];
-	for (int i = 0; i < 10; i++)
-	{
-		if (!TestBit(aFoleyParams->mFoleyFlags, FoleyFlags::FOLEYFLAGS_DONT_REPEAT) || aFoleyData->mLastVariationPlayed != i)  // exclude the last-played variation when repeats are forbidden
-		{
-			if (aFoleyParams->mSfxID[i] == nullptr)
-				break;
-			aVariationsArray[aVariations] = i;
-			aVariations++;
-		}
-	}
-	PVZP_ASSERT(aVariations > 0);
-	int aVariation = PvzpPickFromArray(aVariationsArray, aVariations);
-	aFoleyData->mLastVariationPlayed = aVariation;
-	SoundInstance* aSoundInstance = gSexyAppBase->mSoundManager->GetSoundInstance(*aFoleyParams->mSfxID[aVariation]);
-	if (aSoundInstance == nullptr)
-		return;
-
-	aFoleyInstance->mInstance = aSoundInstance;
-	aFoleyInstance->mRefCount = 1;
-	aFoleyInstance->mStartTime = gSexyAppBase->mUpdateCount;
-	aFoleyInstance->mPaused = false;
-	aFoleyData->mLastVariationPlayed = aVariation;
-	if (thePitch != 0.0f)
-		aSoundInstance->AdjustPitch(thePitch);
-	if (TestBit(aFoleyParams->mFoleyFlags, FoleyFlags::FOLEYFLAGS_USES_MUSIC_VOLUME))
-		ApplyMusicVolume(aFoleyInstance);
-	bool aIsLooping = TestBit(aFoleyParams->mFoleyFlags, FoleyFlags::FOLEYFLAGS_LOOP);
-	aSoundInstance->Play(aIsLooping, false);
+	PlayFoleyPitchWithGain(this, theFoleyType, thePitch, 1.0f);
 }
 
 void PvzpFoley::PlayFoley(FoleyType theFoleyType)
@@ -298,6 +424,66 @@ void PvzpFoley::PlayFoley(FoleyType theFoleyType)
 	if (aFoleyParams->mPitchRange != 0.0f)
 		aPitch = Sexy::Rand(aFoleyParams->mPitchRange);
 	PlayFoleyPitch(theFoleyType, aPitch);
+}
+
+void PvzpFoley::PlayM7Cue(M7AudioCue theCue)
+{
+	if (gFoleyParamArray == nullptr || gFoleyParamArraySize <= 0 ||
+		gSexyAppBase == nullptr || gSexyAppBase->mSoundManager == nullptr)
+		return;
+
+	const int aCueIdx = static_cast<int>(theCue);
+	if (aCueIdx < 0 || aCueIdx >= M7_AUDIO_CUE_COUNT)
+		return;
+
+	const M7CueDefinition& aDef = kM7CueDefinitions[aCueIdx];
+	const uint32_t aNow = gSexyAppBase->mUpdateCount;
+	const uint32_t aSpeedMult = (gLawnApp != nullptr)
+		? static_cast<uint32_t>(std::max(1, gLawnApp->GetGameSpeedMultiplier()))
+		: 1U;
+	const uint32_t aCooldownTicks = aDef.mDebounceTicks * aSpeedMult;
+
+	if (mM7CuePlayed[aCueIdx] && aNow - mLastM7CueTime[aCueIdx] < aCooldownTicks)
+		return;
+
+	mLastM7CueTime[aCueIdx] = aNow;
+	mM7CuePlayed[aCueIdx] = true;
+
+	for (int i = 0; i < aDef.mLayerCount; i++)
+	{
+		if (static_cast<int>(aDef.mLayers[i].mFoleyType) < gFoleyParamArraySize)
+			PlayFoleyPitch(aDef.mLayers[i].mFoleyType, aDef.mLayers[i].mPitch);
+	}
+}
+
+void PvzpFoley::PlayM8Cue(M8AudioCue theCue)
+{
+	if (gFoleyParamArray == nullptr || gFoleyParamArraySize <= 0 ||
+		gSexyAppBase == nullptr || gSexyAppBase->mSoundManager == nullptr)
+		return;
+
+	const int aCueIdx = static_cast<int>(theCue);
+	if (aCueIdx < 0 || aCueIdx >= M8_AUDIO_CUE_COUNT)
+		return;
+
+	const M8CueDefinition& aDef = kM8CueDefinitions[aCueIdx];
+	const uint32_t aNow = gSexyAppBase->mUpdateCount;
+	const uint32_t aSpeedMult = (gLawnApp != nullptr)
+		? static_cast<uint32_t>(std::max(1, gLawnApp->GetGameSpeedMultiplier()))
+		: 1U;
+	const uint32_t aCooldownTicks = aDef.mDebounceTicks * aSpeedMult;
+
+	if (mM8CuePlayed[aCueIdx] && aNow - mLastM8CueTick[aCueIdx] < aCooldownTicks)
+		return;
+
+	mLastM8CueTick[aCueIdx] = aNow;
+	mM8CuePlayed[aCueIdx] = true;
+
+	for (int i = 0; i < aDef.mLayerCount; i++)
+	{
+		if (static_cast<int>(aDef.mLayers[i].mFoleyType) < gFoleyParamArraySize)
+			PlayFoleyPitchWithGain(this, aDef.mLayers[i].mFoleyType, aDef.mLayers[i].mPitch, aDef.mLayers[i].mGain);
+	}
 }
 
 void PvzpFoley::StopFoley(FoleyType theFoleyType)

@@ -25,6 +25,7 @@
 #include "../LawnApp.h"
 #include "CursorObject.h"
 #include "../Resources.h"
+#include "../PvzpLib/PvzpCommon.h"
 #include "../PvzpLib/Reanimator.h"
 #include "widget/WidgetManager.h"
 #include "graphics/Graphics.h"
@@ -84,6 +85,10 @@ void CursorObject::Draw(Graphics* g)
 	{
 	case CursorType::CURSOR_TYPE_SHOVEL:
 		g->DrawImage(IMAGE_SHOVEL, 10, -30);
+		break;
+
+	case CursorType::CURSOR_TYPE_LADDER:
+		PvzpDrawImageScaledF(g, IMAGE_REANIM_ZOMBIE_LADDER_5, 0.0f, -6.0f, 0.8f, 0.8f);
 		break;
 
 	case CursorType::CURSOR_TYPE_WATERING_CAN:
@@ -244,6 +249,26 @@ void CursorPreview::Update()
 		return;
 	}
 
+	if (mBoard->mCursorObject->mCursorType == CursorType::CURSOR_TYPE_LADDER)
+	{
+		const int aMouseX = mApp->mWidgetManager->mLastMouseX - mBoard->mX;
+		const int aMouseY = mApp->mWidgetManager->mLastMouseY - mBoard->mY;
+		mGridX = mBoard->PixelToGridX(aMouseX, aMouseY);
+		mGridY = mBoard->PixelToGridY(aMouseX, aMouseY);
+		const int aMaxRows = mBoard->StageHas6Rows() ? 6 : 5;
+		if (mGridX >= 0 && mGridX < MAX_GRID_SIZE_X && mGridY >= 0 && mGridY < aMaxRows &&
+			(mBoard->GetLadderAt(mGridX, mGridY) != nullptr || mBoard->CanPlaceLadderAt(mGridX, mGridY)))
+		{
+			mX = mBoard->GridToPixelX(mGridX, mGridY);
+			mY = mBoard->GridToPixelY(mGridX, mGridY);
+			mVisible = true;
+			return;
+		}
+
+		mVisible = false;
+		return;
+	}
+
 	SeedType aSeedType = mBoard->GetSeedTypeInCursor();
 	int aMouseX = mApp->mWidgetManager->mLastMouseX;
 	int aMouseY = mApp->mWidgetManager->mLastMouseY;
@@ -278,6 +303,43 @@ void CursorPreview::Update()
 
 void CursorPreview::Draw(Graphics* g)
 {
+	if (mBoard->mCursorObject->mCursorType == CursorType::CURSOR_TYPE_LADDER)
+	{
+		const Color aPrevColor = g->GetColor();
+		const bool aPrevColorize = g->GetColorizeImages();
+		if (mBoard->GetLadderAt(mGridX, mGridY) != nullptr)
+		{
+			g->SetColor(Color(255, 78, 66, 56));
+			g->FillRect(4, 6, 72, 74);
+			g->SetColor(Color(255, 110, 96, 220));
+			g->DrawRect(4, 6, 71, 73);
+			g->DrawRect(5, 7, 69, 71);
+
+			g->SetColor(Color(255, 92, 82, 235));
+			g->DrawLine(24, 24, 56, 56);
+			g->DrawLine(25, 24, 57, 56);
+			g->DrawLine(56, 24, 24, 56);
+			g->DrawLine(57, 24, 25, 56);
+		}
+		else if (mBoard->CanPlaceLadderAt(mGridX, mGridY))
+		{
+			const bool aReady = mApp->mEasyPlantingCheat ||
+				(mBoard->mLadderCooldownCs <= 0 && mBoard->mSunMoney >= Board::LADDER_TOOL_COST);
+			g->SetColor(aReady ? Color(115, 245, 185, 42) : Color(255, 120, 95, 42));
+			g->FillRect(4, 6, 72, 74);
+			g->SetColor(aReady ? Color(135, 255, 200, 215) : Color(255, 130, 108, 205));
+			g->DrawRect(4, 6, 71, 73);
+			g->DrawRect(5, 7, 69, 71);
+
+			g->SetColorizeImages(true);
+			g->SetColor(aReady ? Color(210, 255, 228, 155) : Color(255, 145, 135, 125));
+			PvzpDrawImageScaledF(g, IMAGE_REANIM_ZOMBIE_LADDER_5, 25.0f, -4.0f, 0.8f, 0.8f);
+		}
+		g->SetColorizeImages(aPrevColorize);
+		g->SetColor(aPrevColor);
+		return;
+	}
+
 	SeedType aSeedType = mBoard->GetSeedTypeInCursor();
 	if (aSeedType == SeedType::SEED_NONE)
 		return;

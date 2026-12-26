@@ -763,7 +763,7 @@ bool Reanimation::DrawTrack(Graphics* g, int theTrackIndex, [[maybe_unused]] int
 	SexyMatrix3Multiply(aMatrix, mOverlayMatrix, aMatrix);  // apply the overlay matrix
 	SexyMatrix3Translation(aMatrix, aTrackInstance->mShakeX + g->mTransX, aTrackInstance->mShakeY + g->mTransY);  // apply track shake and g's translation
 
-	const ImageFilter aFilter = ToImageFilter(mFilterEffect);
+	const ImageFilter aFilter = (mFilterEffect != FilterEffect::FILTER_EFFECT_NONE) ? ToImageFilter(mFilterEffect) : g->mFilter;
 	if (aAtlasImage != nullptr)  // atlas exists, the frame has an image, and no override is set
 	{
 		Rect aSrcRect(aAtlasImage->mX, aAtlasImage->mY, aAtlasImage->mWidth, aAtlasImage->mHeight);
@@ -894,6 +894,159 @@ void Reanimation::GetTrackMatrix(int theTrackIndex, SexyTransform2D& theMatrix)
 	SexyMatrix3Translation(theMatrix, aTrackInstance->mShakeX - 0.5f, aTrackInstance->mShakeY - 0.5f);  // apply track shake
 }
 
+bool Reanimation::GetTrackBoneMatrix(int theTrackIndex, SexyTransform2D& outBoneMatrix, float& outPivotCx, float& outPivotCy, float& outAlpha) const
+{
+	outBoneMatrix.LoadIdentity();
+	outPivotCx = 0.0f;
+	outPivotCy = 0.0f;
+	outAlpha = 0.0f;
+
+	if (mDead || mDefinition == nullptr || mTrackInstances == nullptr ||
+		mDefinition->mTracks.tracks == nullptr || mDefinition->mTracks.count <= 0)
+	{
+		return false;
+	}
+	if (theTrackIndex < 0 || theTrackIndex >= mDefinition->mTracks.count)
+	{
+		return false;
+	}
+
+	const ReanimatorTrack& aTrack = mDefinition->mTracks.tracks[theTrackIndex];
+	if (aTrack.mTransforms.mTransforms == nullptr || aTrack.mTransforms.count <= 0)
+	{
+		return false;
+	}
+
+	int aLoopSpan;
+	if (mLoopType == ReanimLoopType::REANIM_PLAY_ONCE_FULL_LAST_FRAME ||
+		mLoopType == ReanimLoopType::REANIM_LOOP_FULL_LAST_FRAME ||
+		mLoopType == ReanimLoopType::REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD)
+	{
+		aLoopSpan = mFrameCount;
+	}
+	else
+	{
+		aLoopSpan = mFrameCount - 1;
+	}
+
+	ReanimatorFrameTime aFrameTime;
+	const float aAnimPosition = static_cast<float>(mFrameStart) + mAnimTime * static_cast<float>(aLoopSpan);
+	const float aAnimFrameBefore = std::floor(aAnimPosition);
+	aFrameTime.mFraction = aAnimPosition - aAnimFrameBefore;
+	aFrameTime.mAnimFrameBeforeInt = FloatRoundToInt(aAnimFrameBefore);
+	const int aMaxFrame = std::min(mFrameStart + mFrameCount - 1, aTrack.mTransforms.count - 1);
+	if (aFrameTime.mAnimFrameBeforeInt >= aMaxFrame)
+	{
+		aFrameTime.mAnimFrameBeforeInt = std::max(0, aMaxFrame);
+		aFrameTime.mAnimFrameAfterInt = aFrameTime.mAnimFrameBeforeInt;
+	}
+	else if (aFrameTime.mAnimFrameBeforeInt < 0)
+	{
+		aFrameTime.mAnimFrameBeforeInt = 0;
+		aFrameTime.mAnimFrameAfterInt = (aTrack.mTransforms.count > 1) ? 1 : 0;
+	}
+	else
+	{
+		aFrameTime.mAnimFrameAfterInt = std::min(aFrameTime.mAnimFrameBeforeInt + 1, aTrack.mTransforms.count - 1);
+	}
+
+	const ReanimatorTrackInstance* aTrackInstance = &mTrackInstances[theTrackIndex];
+	const ReanimatorTransform& aTransBefore = aTrack.mTransforms.mTransforms[aFrameTime.mAnimFrameBeforeInt];
+	const ReanimatorTransform& aTransAfter = aTrack.mTransforms.mTransforms[aFrameTime.mAnimFrameAfterInt];
+
+	ReanimatorTransform aTransform;
+	aTransform.mTransX = FloatLerp(aTransBefore.mTransX, aTransAfter.mTransX, aFrameTime.mFraction);
+	aTransform.mTransY = FloatLerp(aTransBefore.mTransY, aTransAfter.mTransY, aFrameTime.mFraction);
+	aTransform.mSkewX = FloatLerp(aTransBefore.mSkewX, aTransAfter.mSkewX, aFrameTime.mFraction);
+	aTransform.mSkewY = FloatLerp(aTransBefore.mSkewY, aTransAfter.mSkewY, aFrameTime.mFraction);
+	aTransform.mScaleX = FloatLerp(aTransBefore.mScaleX, aTransAfter.mScaleX, aFrameTime.mFraction);
+	aTransform.mScaleY = FloatLerp(aTransBefore.mScaleY, aTransAfter.mScaleY, aFrameTime.mFraction);
+	aTransform.mAlpha = FloatLerp(aTransBefore.mAlpha, aTransAfter.mAlpha, aFrameTime.mFraction);
+	aTransform.mImage = aTransBefore.mImage;
+	aTransform.mFont = aTransBefore.mFont;
+	aTransform.mText = aTransBefore.mText;
+
+	if (aTransBefore.mFrame != -1.0f && aTransAfter.mFrame == -1.0f &&
+		aFrameTime.mFraction > 0.0f && aTrackInstance->mTruncateDisappearingFrames)
+	{
+		aTransform.mFrame = -1.0f;
+	}
+	else
+	{
+		aTransform.mFrame = aTransBefore.mFrame;
+	}
+
+	const int aImageFrame = FloatRoundToInt(aTransform.mFrame);
+	if (aImageFrame >= 0 && aTrackInstance->mBlendCounter > 0 && aTrackInstance->mBlendTime > 0)
+	{
+		const float aBlendFactor = static_cast<float>(aTrackInstance->mBlendCounter) / static_cast<float>(aTrackInstance->mBlendTime);
+		BlendTransform(&aTransform, aTransform, aTrackInstance->mBlendTransform, aBlendFactor);
+	}
+
+	Image* aImage = aTransform.mImage;
+	Image* aPivotImage = aImage;
+	ReanimAtlasImage* aPivotAtlasImage = nullptr;
+	if (mDefinition->mReanimAtlas != nullptr && aPivotImage != nullptr)
+	{
+		aPivotAtlasImage = mDefinition->mReanimAtlas->GetEncodedReanimAtlas(aPivotImage);
+		if (aPivotAtlasImage == nullptr && reinterpret_cast<uintptr_t>(aPivotImage) <= 1000)
+		{
+			aPivotImage = nullptr;
+		}
+	}
+	if (mDefinition->mReanimAtlas != nullptr && aImage != nullptr)
+	{
+		ReanimAtlasImage* aAtlasImage = mDefinition->mReanimAtlas->GetEncodedReanimAtlas(aImage);
+		if (aTrackInstance->mImageOverride != nullptr)
+		{
+			aImage = aTrackInstance->mImageOverride;
+		}
+		else if (aAtlasImage == nullptr && reinterpret_cast<uintptr_t>(aImage) <= 1000)
+		{
+			aImage = nullptr;
+		}
+	}
+	else if (aTrackInstance->mImageOverride != nullptr)
+	{
+		aImage = aTrackInstance->mImageOverride;
+	}
+
+	if (aPivotAtlasImage != nullptr)
+	{
+		outPivotCx = static_cast<float>(aPivotAtlasImage->mWidth) * 0.5f;
+		outPivotCy = static_cast<float>(aPivotAtlasImage->mHeight) * 0.5f;
+	}
+	else if (aPivotImage != nullptr)
+	{
+		outPivotCx = static_cast<float>(aPivotImage->GetCelWidth()) * 0.5f;
+		outPivotCy = static_cast<float>(aPivotImage->GetCelHeight()) * 0.5f;
+	}
+	else if (aImage != nullptr)
+	{
+		outPivotCx = static_cast<float>(aImage->GetCelWidth()) * 0.5f;
+		outPivotCy = static_cast<float>(aImage->GetCelHeight()) * 0.5f;
+	}
+	else if (aTransform.mFont != nullptr && aTransform.mText != nullptr && *aTransform.mText != '\0')
+	{
+		outPivotCx = static_cast<float>(-aTransform.mFont->StringWidth(aTransform.mText)) * 0.5f;
+		outPivotCy = static_cast<float>(aTransform.mFont->mAscent);
+	}
+	else
+	{
+		// Empty timeline marker tracks (e.g. anim_idle / anim_head_idle1) have no drawable image
+		// and sit at (0, 0). Never treat them as real visual sprite bones!
+		return false;
+	}
+
+	SexyMatrix3 aTransformMatrix;
+	MatrixFromTransform(aTransform, aTransformMatrix);
+	SexyMatrix3Multiply(outBoneMatrix, mOverlayMatrix, aTransformMatrix);
+	SexyMatrix3Translation(outBoneMatrix, aTrackInstance->mShakeX, aTrackInstance->mShakeY);
+
+	outAlpha = std::clamp(aTransform.mAlpha * (static_cast<float>(aTrackInstance->mTrackColor.mAlpha) / 255.0f), 0.0f, 1.0f);
+	return aImageFrame >= 0 && outAlpha > 0.0f;
+}
+
 void Reanimation::GetFrameTime(ReanimatorFrameTime* theFrameTime)
 {
 	PVZP_ASSERT(mFrameStart + mFrameCount <= mDefinition->mTracks.tracks[0].mTransforms.count);
@@ -962,6 +1115,21 @@ int Reanimation::FindTrackIndex(const char* theTrackName)
 
 	PvzpLogLn("Can't find track '{}'", theTrackName);
 	return 0;
+}
+
+int Reanimation::FindTrackIndexOptional(const char* theTrackName) const
+{
+	if (mDefinition == nullptr || mDefinition->mTracks.tracks == nullptr || theTrackName == nullptr || *theTrackName == '\0')
+		return -1;
+
+	for (int aTrackIndex = 0; aTrackIndex < mDefinition->mTracks.count; aTrackIndex++)
+	{
+		const char* aName = mDefinition->mTracks.tracks[aTrackIndex].mName;
+		if (aName != nullptr && Sexy::StrEqualsIgnoreCase(aName, theTrackName))
+			return aTrackIndex;
+	}
+
+	return -1;
 }
 
 ReanimatorTrackInstance* Reanimation::GetTrackInstanceByName(const char* theTrackName)

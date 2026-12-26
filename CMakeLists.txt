@@ -49,6 +49,8 @@ file(GLOB SOURCES CONFIGURE_DEPENDS
 	src/Lawn/Widget/*.cpp
 	src/Lawn/System/*.cpp
 )
+list(APPEND SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/Lawn/System/FusionRig.cpp")
+list(REMOVE_DUPLICATES SOURCES)
 
 option(LOW_MEMORY "Enable low memory mode" OFF)
 if(VCPKG_TOOLCHAIN)
@@ -292,6 +294,7 @@ elseif (IOS)
 		"-framework OpenGLES"
 		"-framework QuartzCore"
 		"-framework CoreGraphics"
+		"-framework CoreText"
 		"-framework CoreMotion"
 		"-framework GameController"
 		"-framework AVFoundation"
@@ -325,4 +328,30 @@ elseif (IOS)
 		set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/ios/Assets.xcassets"
 			PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 	endif()
+
+	# Bundle custom fusion sprites, cards, bones & projectiles directly inside pvz-portable.app/assets/fusions
+	if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/fusions")
+		add_custom_command(TARGET pvz-portable POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_directory
+				"${CMAKE_CURRENT_SOURCE_DIR}/assets/fusions"
+				"$<TARGET_BUNDLE_DIR:pvz-portable>/assets/fusions"
+			COMMENT "Copying fusion sprite assets into iOS app bundle"
+		)
+	endif()
+elseif (APPLE)
+	target_link_libraries(pvz-portable PRIVATE
+		"-framework CoreFoundation"
+		"-framework CoreGraphics"
+		"-framework CoreText"
+	)
+endif()
+
+# Bundle Clean-Room custom fusion sprites next to the binary
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/fusions" AND NOT ANDROID AND NOT IOS AND NOT EMSCRIPTEN AND NOT NINTENDO_SWITCH)
+	add_custom_command(TARGET pvz-portable POST_BUILD
+		COMMAND ${CMAKE_COMMAND} -E copy_directory
+			"${CMAKE_CURRENT_SOURCE_DIR}/assets/fusions"
+			"$<TARGET_FILE_DIR:pvz-portable>/assets/fusions"
+		COMMENT "Copying Clean-Room fusion sprite assets"
+	)
 endif()

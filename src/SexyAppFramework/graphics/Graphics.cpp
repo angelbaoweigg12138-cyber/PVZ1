@@ -23,6 +23,8 @@
  */
 
 #include "Graphics.h"
+#include "GLImage.h"
+#include "GLInterface.h"
 #include "Image.h"
 #include "Font.h"
 #include "misc/Rect.h"
@@ -169,6 +171,25 @@ void Graphics::SetLinearBlend(bool linear)
 bool Graphics::GetLinearBlend()
 {
 	return mLinearBlend;
+}
+
+void Graphics::SetImageFilter(ImageFilter theFilter)
+{
+	mFilter = theFilter;
+}
+
+ImageFilter Graphics::GetImageFilter() const
+{
+	return mFilter;
+}
+
+void Graphics::SetViewOffset(float theOffsetX, float theOffsetY)
+{
+	if (!mIsScreenTarget || mDestImage == nullptr)
+		return;
+	auto* aGLImage = static_cast<GLImage*>(mDestImage);
+	if (aGLImage->mGLInterface != nullptr && aGLImage->mGLInterface->mRenderer != nullptr)
+		aGLImage->mGLInterface->mRenderer->SetViewOffset(theOffsetX, theOffsetY);
 }
 
 void Graphics::ClearRect(int theX, int theY, int theWidth, int theHeight)

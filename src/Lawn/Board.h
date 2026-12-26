@@ -24,6 +24,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 #include "../ConstEnums.h"
 #include "../GameConstants.h"
@@ -38,6 +39,8 @@
 #include "Coin.h"
 #include "LawnMower.h"
 #include "GridItem.h"
+#include "System/LevelingSystem.h"
+#include "System/LevelingVfx.h"
 
 using namespace Sexy;
 
@@ -248,6 +251,11 @@ public:
 	uint32_t						mDiamondsCollected;										//+0x57CC
 	uint32_t						mPottedPlantsCollected;
 	uint32_t						mChocolateCollected;
+	bool							mLevelSystemEnabled = true;
+	int32_t							mLadderCooldownCs = 0;
+	std::vector<LevelingSystem::FloatingLevelText> mFloatingLevelTexts;
+	PlantID							mInspectPlantID = PLANTID_NULL;
+	LevelingVfx::VfxManager			mLevelVfx;
 
 public:
 	Board(LawnApp* theApp);
@@ -436,6 +444,13 @@ public:
 	void					PutZombieInWave(ZombieType theZombieType, int theWaveNumber, ZombiePicker* theZombiePicker);
 	void					PutInMissingZombies(int theWaveNumber, ZombiePicker* theZombiePicker);
 	Rect							GetShovelButtonRect();
+	static constexpr int			LADDER_TOOL_COST = 50;
+	static constexpr int			LADDER_TOOL_COOLDOWN_CS = 1500;
+	bool							CanShowLadderTool() const;
+	Rect							GetLadderButtonRect();
+	bool							CanPlaceLadderAt(int theGridX, int theGridY);
+	bool							HasAnyLadderOnBoard() const;
+	void							DrawLadderTool(Graphics* g);
 	void							GetZenButtonRect(GameObjectType theObjectType, Rect& theRect);
 	Plant*							NewPlant(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE);
 	void							DoPlantingEffects(int theGridX, int theGridY, Plant* thePlant);
@@ -501,6 +516,14 @@ public:
 	void							DoTypingCheck(KeyCode theKey);
 	int								CountZombieByType(ZombieType theZombieType);
 	static bool			IsZombieTypeSpawnedOnly(ZombieType theZombieType);
+	bool							IsLevelSystemActive() const;
+	bool							ShouldShowCombatStats() const;
+	bool							IsPlantLevelingActive() const;
+	bool							HasV2FusionHostForCatalyst(SeedType theCatalystSeed);
+	Plant*							FindV2FusionTargetAt(int theGridX, int theGridY, SeedType theCatalystSeed, LevelingSystem::PlantFusionType& outResultFusion, int& outExtraSunCost);
+	void							AddFloatingLevelText(float theX, float theY, const std::string& theText, const Color& theColor);
+	void							ApplyLevelSystemToggle(bool theEnabled);
+	void							GrantInstantAllyXpBurst(int theCenterX, int theCenterY, SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE);
 };
 extern bool gShownMoreSunTutorial;
 
